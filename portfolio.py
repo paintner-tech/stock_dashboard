@@ -132,29 +132,6 @@ def _sidebar(portfolio):
         elif not quotes and query:
             st.sidebar.info("Keine Ergebnisse gefunden.")
 
-    if portfolio["positions"]:
-        with st.sidebar.expander("✏️ Positionen bearbeiten / löschen"):
-            df = pd.DataFrame(portfolio["positions"]).rename(
-                columns={"ticker": "Ticker", "shares": "Stück", "core": "Core"})
-            df["Core"] = df["Core"].fillna(False).astype(bool)
-            df["Löschen"] = False
-            edited = st.data_editor(
-                df, hide_index=True, use_container_width=True, key="pf_editor",
-                column_config={
-                    "Ticker": st.column_config.TextColumn(disabled=True),
-                    "Stück": st.column_config.NumberColumn(min_value=0.0, step=1.0, format="%.4f"),
-                    "Core": st.column_config.CheckboxColumn(help="Core-Position (Basis des Depots)"),
-                },
-            )
-            if st.button("💾 Änderungen speichern", use_container_width=True):
-                portfolio["positions"] = [
-                    {"ticker": row["Ticker"], "shares": float(row["Stück"]), "core": bool(row["Core"])}
-                    for _, row in edited.iterrows()
-                    if not row["Löschen"] and row["Stück"] and row["Stück"] > 0
-                ]
-                pa.save_portfolio(portfolio)
-                st.rerun()
-
     st.sidebar.divider()
     st.sidebar.header("📅 Analyse-Einstellungen")
     bench_labels = list(BENCHMARKS)
@@ -169,6 +146,36 @@ def _sidebar(portfolio):
     st.sidebar.caption("🔒 Deine Bestände liegen nur lokal in `config/portfolio.json` "
                        "und werden nicht in Git eingecheckt.")
     return benchmark
+
+
+def _position_editor(portfolio, rows):
+    """Tabelle zum Ändern von Stückzahl und Core-Einstufung (alle Positionen)."""
+    names = {r["ticker"]: r["name"] for r in rows}
+    with st.expander("✏️ Positionen bearbeiten: Stückzahl, Core / Nicht-Core, löschen"):
+        df = pd.DataFrame(portfolio["positions"]).rename(
+            columns={"ticker": "Ticker", "shares": "Stück", "core": "Core"})
+        df.insert(0, "Name", df["Ticker"].map(names).fillna(df["Ticker"]))
+        df["Core"] = df["Core"].fillna(False).astype(bool)
+        df["Löschen"] = False
+        st.caption("Haken bei **Core** = Basis des Depots. Nach dem Ändern auf „Speichern“ klicken.")
+        edited = st.data_editor(
+            df, hide_index=True, use_container_width=True, key="pf_editor",
+            column_config={
+                "Name": st.column_config.TextColumn(disabled=True),
+                "Ticker": st.column_config.TextColumn(disabled=True),
+                "Stück": st.column_config.NumberColumn(min_value=0.0, step=1.0, format="%.4f"),
+                "Core": st.column_config.CheckboxColumn(help="Core-Position (Basis des Depots)"),
+                "Löschen": st.column_config.CheckboxColumn(help="Position beim Speichern entfernen"),
+            },
+        )
+        if st.button("💾 Änderungen speichern", key="pf_save"):
+            portfolio["positions"] = [
+                {"ticker": row["Ticker"], "shares": float(row["Stück"]), "core": bool(row["Core"])}
+                for _, row in edited.iterrows()
+                if not row["Löschen"] and row["Stück"] and row["Stück"] > 0
+            ]
+            pa.save_portfolio(portfolio)
+            st.rerun()
 
 
 # ---------------------------------------------------------------------------
@@ -229,7 +236,7 @@ def _collect(portfolio):
 def _group_control(portfolio):
     mode = st.segmented_control("Auswertung für:", pa.FILTER_MODES, default="Alle",
                                 key="pf_group", help="Core = Basis des Depots, Nicht-Core = Beimischungen. "
-                                "Einstufung in der Sidebar unter „Positionen bearbeiten“.")
+                                "Einstufung oben unter „Positionen bearbeiten“.")
     return mode or "Alle"
 
 
@@ -263,7 +270,7 @@ def _range_control(portfolio, first, last):
         start_d, end_d = preset_dates(st.session_state["pf_preset"])
     st.session_state["pf_range"] = (start_d, end_d)
 
-    col_a, col_b = st.columns([2, 3])
+    col_a, col_b = st.columns([1, 1])
     with col_a:
         st.segmented_control("Zeitraum:", pa.RANGE_PRESETS, key="pf_preset", on_change=on_preset)
     with col_b:
@@ -727,14 +734,19 @@ def show_portfolio_dashboard(load_stock_data, config=None):
                 "gib die Stückzahl ein und übernimm sie ins Portfolio.")
         return
 
+    # Der Platzhalter hält die Bearbeiten-Tabelle oben, gefüllt wird sie erst nach
+    # dem Laden, damit vorbelegte Core-Werte und Namen schon sichtbar sind.
+    editor_slot = st.container()
     all_rows, series, errors = _collect(portfolio)
+    with editor_slot:
+        _position_editor(portfolio, all_rows)
     for err in errors:
         st.warning(f"⚠️ {err}")
 
     mode = _group_control(portfolio)
     rows, group_share = pa.filter_rows(all_rows, mode)
     if not rows:
-        st.info(f"Keine Positionen in der Gruppe **{mode}**. Die Einstufung änderst du in der Sidebar "
+        st.info(f"Keine Positionen in der Gruppe **{mode}**. Die Einstufung änderst du oben "
                 "unter „Positionen bearbeiten“.")
         return
 

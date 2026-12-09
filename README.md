@@ -31,7 +31,7 @@ Dazu gibt es Charts als Linie, Fläche oder Candlestick und eine Chartanalyse mi
 
 ### Mein Portfolio
 
-Hier trage ich meine Aktien und ETFs mit Stückzahl ein. Jede Position ist außerdem als **Core** (die langfristige Basis, z. B. ein Welt-ETF) oder **Nicht-Core** (Beimischungen, z. B. Einzelaktien) eingestuft. Neue ETFs sind standardmäßig Core, Aktien Nicht-Core; ändern lässt sich das beim Hinzufügen oder später unter „Positionen bearbeiten“.
+Hier trage ich meine Aktien und ETFs mit Stückzahl ein. Jede Position ist außerdem als **Core** (die langfristige Basis, z. B. ein Welt-ETF) oder **Nicht-Core** (Beimischungen, z. B. Einzelaktien) eingestuft. Neue ETFs sind standardmäßig Core, Aktien Nicht-Core; ändern lässt sich das beim Hinzufügen oder später in der Tabelle „Positionen bearbeiten“ oben im Portfolio.
 
 Über den Tabs wählt man, ob alles, nur Core oder nur Nicht-Core ausgewertet wird. Die Anteile beziehen sich dann auf die gewählte Gruppe. Daneben stellt man den Zeitraum ein: per Schnellauswahl (1M bis 5J, Max = 10 Jahre) oder frei über einen Datums-Slider. Alle Tabs rechnen mit diesem Zeitraum.
 
