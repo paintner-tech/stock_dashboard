@@ -28,6 +28,7 @@ Chartanalyse-Modul: Automatisiert die Auswertung von Kursdaten und übersetzt te
 - **Echte EUR-Performance:** Tagesgenauer Abgleich historischer Wechselkurse (`pd.merge`) zur korrekten Darstellung von US-Aktien in Euro.
 - **Kategorien & Persistence:** Dynamische Dashboard-Erstellung und Verwaltung via `config.json`.
 - **Interaktive Charts:** Plotly-Visualisierungen (Linie, Fläche, Candlestick) mit Intraday-Tagesverlauf.
+- **💼 Mein Portfolio:** Eigene Aktien & ETFs mit Stückzahl erfassen (Ansicht oben in der Sidebar umschalten). Depotwert-Chart mit frei wählbarem Zeitraum, Positionsvergleich und Benchmark, Risiko-Kennzahlen (Volatilität, Drawdown, Beta), Einzelanalyse je Position, wertgewichteter Buffett- und Buy-&-Hold-Score mit Hinweisen zur Verbesserung sowie eine Diversifikationsanalyse nach Sektoren, Regionen, Währungen und Korrelation. Die Bestände liegen lokal in `config/portfolio.json` und werden nicht eingecheckt.
 - **Chartanalyse:** Übersetzt rohe Kursdaten automatisiert in klare Aussagen über Trendrichtung, Marktstärke und kritische Preiszonen.
 
 ## 🛠️ Installation & Start
