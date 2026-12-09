@@ -86,8 +86,13 @@ ETF_TYPES = ("ETF", "MUTUALFUND")
 # ---------------------------------------------------------------------------
 
 def load_portfolio(path=PORTFOLIO_FILE):
-    """Lädt die Positionen. Fehlt die Datei, ist das Portfolio leer."""
-    default = {"positions": [], "benchmark": "EUNL.DE", "period": "1y"}
+    """Lädt die Positionen. Fehlt die Datei, ist das Portfolio leer.
+
+    Jede Position hat ticker, shares und core (True/False). Bei älteren
+    Dateien ohne core steht dort None; die Oberfläche belegt den Wert dann
+    einmalig vor (ETF = Core, Aktie = Nicht-Core).
+    """
+    default = {"positions": [], "benchmark": "EUNL.DE", "range": "1J"}
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
@@ -98,12 +103,15 @@ def load_portfolio(path=PORTFOLIO_FILE):
     for entry in data.get("positions", []):
         ticker = str(entry.get("ticker", "")).strip().upper()
         shares = _number(entry.get("shares"))
+        core = entry.get("core")
         if ticker and shares is not None and shares > 0:
-            positions.append({"ticker": ticker, "shares": shares})
+            positions.append({"ticker": ticker, "shares": shares,
+                              "core": core if isinstance(core, bool) else None})
+    preset = data.get("range", default["range"])
     return {
         "positions": positions,
         "benchmark": data.get("benchmark", default["benchmark"]),
-        "period": data.get("period", default["period"]),
+        "range": preset if preset in RANGE_PRESETS else default["range"],
     }
 
 
@@ -113,9 +121,10 @@ def save_portfolio(portfolio, path=PORTFOLIO_FILE):
         json.dump(portfolio, f, indent=4, ensure_ascii=False)
 
 
-def add_position(portfolio, ticker, shares):
+def add_position(portfolio, ticker, shares, core=None):
     """Fügt eine Position hinzu oder stockt eine bestehende auf.
 
+    Beim Aufstocken bleibt die bisherige Core-Einstufung erhalten.
     Gibt True zurück, wenn die Position neu ist.
     """
     ticker = ticker.strip().upper()
@@ -123,8 +132,85 @@ def add_position(portfolio, ticker, shares):
         if pos["ticker"] == ticker:
             pos["shares"] = pos["shares"] + shares
             return False
-    portfolio["positions"].append({"ticker": ticker, "shares": shares})
+    portfolio["positions"].append({"ticker": ticker, "shares": shares, "core": core})
     return True
+
+
+def default_core(info):
+    """Vorbelegung nach dem Core-Satellite-Ansatz: ETFs Core, Aktien nicht."""
+    return is_etf(info)
+
+
+# ---------------------------------------------------------------------------
+# Core / Nicht-Core
+# ---------------------------------------------------------------------------
+
+FILTER_MODES = ("Alle", "Core", "Nicht-Core")
+
+
+def filter_rows(rows, mode):
+    """Positionen der gewählten Gruppe, mit Gewichten bezogen auf diese Gruppe.
+
+    Gibt (Positionen, Anteil der Gruppe am Gesamtdepot in %) zurück. Die
+    Eingabe bleibt unverändert.
+    """
+    total = sum(r["value"] for r in rows)
+    if mode == "Core":
+        chosen = [r for r in rows if r.get("core")]
+    elif mode == "Nicht-Core":
+        chosen = [r for r in rows if not r.get("core")]
+    else:
+        chosen = list(rows)
+    subtotal = sum(r["value"] for r in chosen)
+    result = [
+        {**r, "weight": r["value"] / subtotal * 100 if subtotal else 0.0}
+        for r in chosen
+    ]
+    return result, (subtotal / total * 100 if total else 0.0)
+
+
+# ---------------------------------------------------------------------------
+# Zeitraum
+# ---------------------------------------------------------------------------
+
+# Kurse werden für so viele Jahre geladen; der Zeitraum wird danach gewählt.
+HISTORY_PERIOD = "10y"
+RANGE_PRESETS = ("1M", "3M", "6M", "YTD", "1J", "3J", "5J", "Max")
+
+
+def preset_start(preset, first, last):
+    """Startdatum eines Schnellzeitraums, begrenzt auf die vorhandenen Daten."""
+    first, last = pd.Timestamp(first), pd.Timestamp(last)
+    offsets = {
+        "1M": pd.DateOffset(months=1), "3M": pd.DateOffset(months=3),
+        "6M": pd.DateOffset(months=6), "1J": pd.DateOffset(years=1),
+        "3J": pd.DateOffset(years=3), "5J": pd.DateOffset(years=5),
+    }
+    if preset == "YTD":
+        start = pd.Timestamp(year=last.year, month=1, day=1)
+    elif preset in offsets:
+        start = last - offsets[preset]
+    else:
+        start = first
+    return max(start, first)
+
+
+def yf_period_for(start, today=None):
+    """Kleinster yfinance-Zeitraum, der ab start bis heute reicht."""
+    today = pd.Timestamp(today) if today is not None else pd.Timestamp.today()
+    days = (today.normalize() - pd.Timestamp(start).normalize()).days
+    for period, limit in (("1mo", 28), ("3mo", 88), ("6mo", 180), ("1y", 362),
+                          ("2y", 728), ("5y", 1824)):
+        if days <= limit:
+            return period
+    return "10y"
+
+
+def slice_range(obj, start, end):
+    """Schneidet eine Series oder Tabelle mit Tagesindex auf [start, end]."""
+    if obj is None:
+        return None
+    return obj.loc[(obj.index >= pd.Timestamp(start)) & (obj.index <= pd.Timestamp(end))]
 
 
 # ---------------------------------------------------------------------------

@@ -1,5 +1,6 @@
 """Portfolio-Dashboard: eigene Aktien und ETFs mit Stückzahl auswerten."""
 
+
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
@@ -18,16 +19,6 @@ except ImportError:  # pragma: no cover - wird in app.py bereits gemeldet
     show_chart_analysis_dialog = None
 
 
-PERIODS = {
-    "1 Monat": "1mo",
-    "3 Monate": "3mo",
-    "6 Monate": "6mo",
-    "Lfd. Jahr (YTD)": "ytd",
-    "1 Jahr": "1y",
-    "2 Jahre": "2y",
-    "5 Jahre": "5y",
-    "Maximal": "max",
-}
 BENCHMARKS = {
     "MSCI World (iShares Core, EUR)": "EUNL.DE",
     "FTSE All-World (Vanguard, EUR)": "VWCE.DE",
@@ -124,11 +115,17 @@ def _sidebar(portfolio):
             label = st.sidebar.selectbox("Suchergebnisse:", list(options), key="pf_result")
             shares = st.sidebar.number_input("Stückzahl:", min_value=0.0, value=1.0, step=1.0,
                                              format="%.4f", key="pf_shares")
+            symbol = options[label]
+            quote_type = next((q.get("quoteType", "") for q in quotes if q.get("symbol") == symbol), "")
+            core = st.sidebar.checkbox(
+                "Core-Position", value=quote_type.upper() in pa.ETF_TYPES, key=f"pf_core_{symbol}",
+                help="Core = langfristige Basis des Depots (typisch breite ETFs). "
+                     "Nicht-Core = Beimischungen, z. B. Einzelaktien oder Themen-ETFs.")
             if st.sidebar.button("➕ Ins Portfolio übernehmen", use_container_width=True):
                 if shares <= 0:
                     st.sidebar.warning("Bitte eine Stückzahl größer 0 eingeben.")
                 else:
-                    is_new = pa.add_position(portfolio, options[label], float(shares))
+                    is_new = pa.add_position(portfolio, symbol, float(shares), core)
                     pa.save_portfolio(portfolio)
                     st.toast(f"{options[label]} {'hinzugefügt' if is_new else 'aufgestockt'}.")
                     st.rerun()
@@ -136,19 +133,22 @@ def _sidebar(portfolio):
             st.sidebar.info("Keine Ergebnisse gefunden.")
 
     if portfolio["positions"]:
-        with st.sidebar.expander("✏️ Stückzahlen bearbeiten / löschen"):
-            df = pd.DataFrame(portfolio["positions"]).rename(columns={"ticker": "Ticker", "shares": "Stück"})
+        with st.sidebar.expander("✏️ Positionen bearbeiten / löschen"):
+            df = pd.DataFrame(portfolio["positions"]).rename(
+                columns={"ticker": "Ticker", "shares": "Stück", "core": "Core"})
+            df["Core"] = df["Core"].fillna(False).astype(bool)
             df["Löschen"] = False
             edited = st.data_editor(
                 df, hide_index=True, use_container_width=True, key="pf_editor",
                 column_config={
                     "Ticker": st.column_config.TextColumn(disabled=True),
                     "Stück": st.column_config.NumberColumn(min_value=0.0, step=1.0, format="%.4f"),
+                    "Core": st.column_config.CheckboxColumn(help="Core-Position (Basis des Depots)"),
                 },
             )
             if st.button("💾 Änderungen speichern", use_container_width=True):
                 portfolio["positions"] = [
-                    {"ticker": row["Ticker"], "shares": float(row["Stück"])}
+                    {"ticker": row["Ticker"], "shares": float(row["Stück"]), "core": bool(row["Core"])}
                     for _, row in edited.iterrows()
                     if not row["Löschen"] and row["Stück"] and row["Stück"] > 0
                 ]
@@ -157,32 +157,28 @@ def _sidebar(portfolio):
 
     st.sidebar.divider()
     st.sidebar.header("📅 Analyse-Einstellungen")
-    period_labels = list(PERIODS)
-    period_values = list(PERIODS.values())
-    idx = period_values.index(portfolio["period"]) if portfolio["period"] in period_values else 4
-    period = PERIODS[st.sidebar.selectbox("Zeitraum:", period_labels, index=idx, key="pf_period")]
-
     bench_labels = list(BENCHMARKS)
     bench_values = list(BENCHMARKS.values())
     b_idx = bench_values.index(portfolio["benchmark"]) if portfolio["benchmark"] in bench_values else 0
     benchmark = BENCHMARKS[st.sidebar.selectbox("Benchmark:", bench_labels, index=b_idx, key="pf_bench")]
 
-    if period != portfolio["period"] or benchmark != portfolio["benchmark"]:
-        portfolio["period"] = period
+    if benchmark != portfolio["benchmark"]:
         portfolio["benchmark"] = benchmark
         pa.save_portfolio(portfolio)
 
     st.sidebar.caption("🔒 Deine Bestände liegen nur lokal in `config/portfolio.json` "
                        "und werden nicht in Git eingecheckt.")
-    return period, benchmark
+    return benchmark
 
 
 # ---------------------------------------------------------------------------
 # Daten für alle Positionen zusammenstellen
 # ---------------------------------------------------------------------------
 
-def _collect(portfolio, period):
+def _collect(portfolio):
+    """Lädt Infos und Kurse aller Positionen (immer HISTORY_PERIOD)."""
     rows, series, errors = [], {}, []
+    needs_save = False
     progress = st.progress(0.0, text="Lade Kursdaten …")
     positions = portfolio["positions"]
     for i, pos in enumerate(positions):
@@ -190,7 +186,7 @@ def _collect(portfolio, period):
         progress.progress((i + 1) / len(positions), text=f"Lade {ticker} …")
         info = load_info(ticker)
         try:
-            close = load_history_eur(ticker, period, info.get("currency", "EUR"))
+            close = load_history_eur(ticker, pa.HISTORY_PERIOD, info.get("currency", "EUR"))
         except Exception as exc:
             close = pd.Series(dtype=float)
             errors.append(f"{ticker}: {exc}")
@@ -199,19 +195,20 @@ def _collect(portfolio, period):
         else:
             series[ticker] = close
 
+        if pos.get("core") is None and info:
+            pos["core"] = pa.default_core(info)
+            needs_save = True
         fund = load_fund_data(ticker) if pa.is_etf(info) else {}
         price = float(close.dropna().iloc[-1]) if not close.dropna().empty else None
         value = price * pos["shares"] if price is not None else 0.0
-        perf = None
-        if not close.dropna().empty and close.dropna().iloc[0] > 0:
-            perf = (close.dropna().iloc[-1] / close.dropna().iloc[0] - 1) * 100
         rows.append({
             "ticker": ticker,
             "name": info.get("shortName") or info.get("longName") or ticker,
             "shares": pos["shares"],
             "price": price,
             "value": value,
-            "perf": perf,
+            "perf": None,
+            "core": bool(pos.get("core")),
             "info": info,
             "is_etf": pa.is_etf(info),
             "fund_sectors": fund.get("sectors"),
@@ -220,17 +217,70 @@ def _collect(portfolio, period):
             **pa.position_scores(info),
         })
     progress.empty()
-    total = sum(r["value"] for r in rows)
-    for r in rows:
-        r["weight"] = r["value"] / total * 100 if total else 0.0
+    if needs_save:
+        pa.save_portfolio(portfolio)
     return rows, series, errors
+
+
+# ---------------------------------------------------------------------------
+# Auswahl oberhalb der Tabs: Gruppe und Zeitraum
+# ---------------------------------------------------------------------------
+
+def _group_control(portfolio):
+    mode = st.segmented_control("Auswertung für:", pa.FILTER_MODES, default="Alle",
+                                key="pf_group", help="Core = Basis des Depots, Nicht-Core = Beimischungen. "
+                                "Einstufung in der Sidebar unter „Positionen bearbeiten“.")
+    return mode or "Alle"
+
+
+def _range_control(portfolio, first, last):
+    """Schnellbuttons und Datums-Slider. Gibt (Start, Ende) als Timestamp zurück."""
+    first_d, last_d = first.date(), last.date()
+
+    def preset_dates(preset):
+        return pa.preset_start(preset, first, last).date(), last_d
+
+    def on_preset():
+        preset = st.session_state.get("pf_preset")
+        if preset:
+            st.session_state["pf_range"] = preset_dates(preset)
+            portfolio["range"] = preset
+            pa.save_portfolio(portfolio)
+
+    def on_slider():
+        # Wer den Slider bewegt, hat einen eigenen Zeitraum: kein Button mehr aktiv.
+        st.session_state["pf_preset"] = None
+
+    if "pf_preset" not in st.session_state:
+        st.session_state["pf_preset"] = portfolio["range"]
+    current = st.session_state.get("pf_range")
+    if current is None:
+        current = preset_dates(st.session_state["pf_preset"] or "1J")
+    # Nach neuen Daten oder einem Filterwechsel muss der Bereich in die Grenzen passen.
+    start_d = min(max(current[0], first_d), last_d)
+    end_d = min(max(current[1], start_d), last_d)
+    if st.session_state.get("pf_preset"):
+        start_d, end_d = preset_dates(st.session_state["pf_preset"])
+    st.session_state["pf_range"] = (start_d, end_d)
+
+    col_a, col_b = st.columns([2, 3])
+    with col_a:
+        st.segmented_control("Zeitraum:", pa.RANGE_PRESETS, key="pf_preset", on_change=on_preset)
+    with col_b:
+        if first_d < last_d:
+            st.slider("Zeitraum frei wählen:", min_value=first_d, max_value=last_d, key="pf_range",
+                      format="DD.MM.YYYY", on_change=on_slider)
+    start_d, end_d = st.session_state["pf_range"]
+    if start_d >= end_d:
+        start_d = first_d
+    return pd.Timestamp(start_d), pd.Timestamp(end_d)
 
 
 # ---------------------------------------------------------------------------
 # Tabs
 # ---------------------------------------------------------------------------
 
-def _tab_overview(rows, total, values):
+def _tab_overview(rows, total, values, mode, group_share):
     stocks = [r for r in rows if not r["is_etf"]]
     etfs = [r for r in rows if r["is_etf"]]
     change = None
@@ -242,13 +292,17 @@ def _tab_overview(rows, total, values):
               delta=f"{_fmt_eur(change)} im Zeitraum" if change is not None else None)
     c2.metric("📦 Positionen", f"{len(rows)}")
     c3.metric("🏢 Aktien / 🧺 ETFs", f"{len(stocks)} / {len(etfs)}")
-    etf_share = sum(r["weight"] for r in etfs)
-    c4.metric("🧺 ETF-Anteil", f"{etf_share:.1f} %")
+    if mode == "Alle":
+        core_share = sum(r["weight"] for r in rows if r["core"])
+        c4.metric("🧱 Core / Nicht-Core", f"{core_share:.0f} % / {100 - core_share:.0f} %")
+    else:
+        c4.metric(f"🧱 Anteil {mode} am Gesamtdepot", f"{group_share:.1f} %")
 
     table = pd.DataFrame([{
         "Name": r["name"],
         "Ticker": r["ticker"],
         "Typ": "ETF" if r["is_etf"] else "Aktie",
+        "Core": "Core" if r["core"] else "Nicht-Core",
         "Stück": r["shares"],
         "Kurs (EUR)": r["price"],
         "Wert (EUR)": r["value"],
@@ -273,14 +327,17 @@ def _tab_overview(rows, total, values):
         },
     )
 
-    fig = px.pie(table, names="Name", values="Wert (EUR)", hole=0.45)
-    fig.update_traces(textposition="inside", textinfo="percent+label")
-    fig.update_layout(height=380, margin=dict(l=10, r=10, t=30, b=10), showlegend=False,
-                      title="Gewichtung nach Depotwert")
+    st.caption("Tipp: Ein Klick auf eine Spaltenüberschrift sortiert die Tabelle, z. B. nach Core.")
+
+    fig = px.sunburst(table, path=["Core", "Name"], values="Wert (EUR)")
+    fig.update_traces(textinfo="label+percent root",
+                      hovertemplate="%{label}<br>%{value:,.2f} €<br>%{percentRoot:.1%}<extra></extra>")
+    fig.update_layout(height=420, margin=dict(l=10, r=10, t=40, b=10),
+                      title="Gewichtung nach Depotwert (innen Core / Nicht-Core)")
     st.plotly_chart(fig, use_container_width=True)
 
 
-def _tab_chart(rows, prices, values, bench, late):
+def _tab_chart(rows, prices, values, bench, late, mode):
     if values is None or len(values) < 2:
         st.warning("Für den Gesamtchart liegen zu wenige Kursdaten vor.")
         return
@@ -288,17 +345,10 @@ def _tab_chart(rows, prices, values, bench, late):
         st.info("Der Chart beginnt erst am " + values.index[0].strftime("%d.%m.%Y") +
                 ", weil für " + ", ".join(late) + " vorher keine Kurse vorliegen.")
 
-    view = st.radio("Ansicht", ["💶 Depotwert in EUR", "📊 Positionen im Vergleich (%)",
-                                "🏁 Benchmark-Vergleich (%)"], horizontal=True, key="pf_chart_view")
-
-    range_buttons = dict(buttons=[
-        dict(count=1, label="1M", step="month", stepmode="backward"),
-        dict(count=3, label="3M", step="month", stepmode="backward"),
-        dict(count=6, label="6M", step="month", stepmode="backward"),
-        dict(count=1, label="YTD", step="year", stepmode="todate"),
-        dict(count=1, label="1J", step="year", stepmode="backward"),
-        dict(step="all", label="Alles"),
-    ])
+    views = ["💶 Depotwert in EUR", "📊 Positionen im Vergleich (%)", "🏁 Benchmark-Vergleich (%)"]
+    if mode == "Alle":
+        views.append("🧱 Core vs. Nicht-Core (%)")
+    view = st.radio("Ansicht", views, horizontal=True, key="pf_chart_view")
 
     fig = go.Figure()
     if view.startswith("💶"):
@@ -317,6 +367,17 @@ def _tab_chart(rows, prices, values, bench, late):
         fig.add_trace(go.Scatter(x=values.index, y=pa.normalize_pct(values), mode="lines",
                                  name="Gesamtdepot", line=dict(width=4, color="black", dash="dot")))
         fig.update_yaxes(title="Veränderung %", ticksuffix=" %")
+    elif view.startswith("🧱"):
+        shares = {r["ticker"]: r["shares"] for r in rows}
+        for label, flag, color in (("Core", True, "#1f77b4"), ("Nicht-Core", False, "#ff7f0e")):
+            cols = [r["ticker"] for r in rows if r["core"] == flag and r["ticker"] in prices.columns]
+            if cols:
+                group = pa.portfolio_value_series(prices[cols], shares)
+                fig.add_trace(go.Scatter(x=group.index, y=pa.normalize_pct(group), mode="lines",
+                                         name=label, line=dict(width=3, color=color)))
+        fig.add_trace(go.Scatter(x=values.index, y=pa.normalize_pct(values), mode="lines",
+                                 name="Gesamtdepot", line=dict(width=2, color="black", dash="dot")))
+        fig.update_yaxes(title="Veränderung %", ticksuffix=" %")
     else:
         fig.add_trace(go.Scatter(x=values.index, y=pa.normalize_pct(values), mode="lines",
                                  name="Mein Depot", line=dict(width=3, color="#1f77b4")))
@@ -328,8 +389,7 @@ def _tab_chart(rows, prices, values, bench, late):
         fig.update_yaxes(title="Veränderung %", ticksuffix=" %")
 
     fig.update_layout(height=480, margin=dict(l=20, r=20, t=30, b=20), hovermode="x unified",
-                      xaxis=dict(rangeselector=range_buttons, rangeslider=dict(visible=True)),
-                      legend=dict(orientation="h", y=-0.35))
+                      legend=dict(orientation="h", y=-0.15))
     st.plotly_chart(fig, use_container_width=True)
     st.caption("Der Verlauf rechnet mit deinen **heutigen** Stückzahlen: So hätte sich das jetzige Depot "
                "im Zeitraum entwickelt. Käufe/Verkäufe in der Vergangenheit sind nicht berücksichtigt. "
@@ -378,7 +438,7 @@ def _tab_chart(rows, prices, values, bench, late):
         st.plotly_chart(fig_c, use_container_width=True)
 
 
-def _tab_detail(rows, period, load_stock_data):
+def _tab_detail(rows, start, end, load_stock_data):
     labels = {f"{r['name']} ({r['ticker']})": r for r in sorted(rows, key=lambda r: -r["value"])}
     choice = st.selectbox("Position auswählen:", list(labels), key="pf_detail")
     r = labels[choice]
@@ -388,10 +448,15 @@ def _tab_detail(rows, period, load_stock_data):
     c[0].metric("Stück", f"{r['shares']:g}")
     c[1].metric("Kurs (EUR)", _fmt_eur(r["price"]))
     c[2].metric("Positionswert", _fmt_eur(r["value"]), delta=_fmt_pct(r["perf"]) + " im Zeitraum")
-    c[3].metric("Anteil am Depot", f"{r['weight']:.1f} %")
+    c[3].metric("Anteil an der Auswahl", f"{r['weight']:.1f} %",
+                delta="Core" if r["core"] else "Nicht-Core", delta_color="off")
 
     try:
-        hist, det_info = load_stock_data(r["ticker"], period)
+        hist, det_info = load_stock_data(r["ticker"], pa.yf_period_for(start))
+        if not hist.empty:
+            idx = pd.DatetimeIndex(hist.index)
+            idx = idx.tz_localize(None) if idx.tz is not None else idx
+            hist = hist[(idx.normalize() >= start) & (idx.normalize() <= end)]
     except Exception:
         hist, det_info = pd.DataFrame(), info
 
@@ -457,7 +522,7 @@ def _tab_detail(rows, period, load_stock_data):
         show_fundamental_analysis(det_info)
 
 
-def _tab_scores(rows, config):
+def _tab_scores(rows, config, owned):
     stock_rows = [r for r in rows if not r["is_etf"]]
     if not stock_rows:
         st.info("Im Portfolio sind keine Einzelaktien. Die Scores bewerten Unternehmen; für reine ETF-Depots "
@@ -545,7 +610,6 @@ def _tab_scores(rows, config):
                              step=100.0, key="pf_sim_amount")
     extra = c2.text_input("Zusätzliche Ticker (kommagetrennt, optional):", key="pf_sim_extra")
     if st.toggle("Kandidaten berechnen (lädt Daten für alle Watchlist-Werte)", key="pf_sim_toggle"):
-        owned = {r["ticker"] for r in rows}
         candidates = []
         for tickers in (config or {}).get("categories", {}).values():
             candidates += [t for t in tickers if t not in owned and t not in candidates]
@@ -656,27 +720,49 @@ def _tab_diversification(rows, prices):
 def show_portfolio_dashboard(load_stock_data, config=None):
     st.title("💼 Mein Portfolio (in EUR)")
     portfolio = pa.load_portfolio()
-    period, benchmark = _sidebar(portfolio)
+    benchmark = _sidebar(portfolio)
 
     if not portfolio["positions"]:
         st.info("Dein Portfolio ist noch leer. Suche links in der Sidebar nach einer Aktie oder einem ETF, "
                 "gib die Stückzahl ein und übernimm sie ins Portfolio.")
         return
 
-    rows, series, errors = _collect(portfolio, period)
+    all_rows, series, errors = _collect(portfolio)
     for err in errors:
         st.warning(f"⚠️ {err}")
 
-    prices, late = pa.build_price_frame(series)
+    mode = _group_control(portfolio)
+    rows, group_share = pa.filter_rows(all_rows, mode)
+    if not rows:
+        st.info(f"Keine Positionen in der Gruppe **{mode}**. Die Einstufung änderst du in der Sidebar "
+                "unter „Positionen bearbeiten“.")
+        return
+
+    full_prices, late = pa.build_price_frame({r["ticker"]: series[r["ticker"]]
+                                              for r in rows if r["ticker"] in series})
+    if full_prices.empty:
+        st.warning("Für die Auswahl liegen keine Kursdaten vor.")
+        return
+    start, end = _range_control(portfolio, full_prices.index[0], full_prices.index[-1])
+    prices = pa.slice_range(full_prices, start, end)
+    if mode != "Alle":
+        st.caption(f"Ausgewertet wird nur **{mode}**: {_fmt_eur(sum(r['value'] for r in rows))}, "
+                   f"das sind {group_share:.1f} % des Gesamtdepots. Alle Anteile beziehen sich auf diese Auswahl.")
+
     values = None
-    if not prices.empty:
+    if len(prices) >= 1:
         values = pa.portfolio_value_series(prices, {r["ticker"]: r["shares"] for r in rows})
+        for r in rows:
+            col = prices[r["ticker"]].dropna() if r["ticker"] in prices.columns else pd.Series(dtype=float)
+            if len(col) >= 2 and col.iloc[0] > 0:
+                r["perf"] = (col.iloc[-1] / col.iloc[0] - 1) * 100
 
     bench = None
     if benchmark:
         try:
             b_info = load_info(benchmark)
-            bench = load_history_eur(benchmark, period, b_info.get("currency", "EUR"))
+            bench = load_history_eur(benchmark, pa.HISTORY_PERIOD, b_info.get("currency", "EUR"))
+            bench = pa.slice_range(bench, start, end)
             if values is not None and not bench.empty:
                 bench = bench.loc[bench.index >= values.index[0]]
         except Exception:
@@ -686,13 +772,13 @@ def show_portfolio_dashboard(load_stock_data, config=None):
     tabs = st.tabs(["📋 Übersicht", "📈 Depot-Chart & Analyse", "🔍 Einzelanalyse",
                     "🎯 Scores & Empfehlungen", "🧩 Diversifikation"])
     with tabs[0]:
-        _tab_overview(rows, total, values)
+        _tab_overview(rows, total, values, mode, group_share)
     with tabs[1]:
-        _tab_chart(rows, prices, values, bench, late)
+        _tab_chart(rows, prices, values, bench, late, mode)
     with tabs[2]:
-        _tab_detail(rows, period, load_stock_data)
+        _tab_detail(rows, start, end, load_stock_data)
     with tabs[3]:
-        _tab_scores(rows, config)
+        _tab_scores(rows, config, {r["ticker"] for r in all_rows})
     with tabs[4]:
         _tab_diversification(rows, prices)
 

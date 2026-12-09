@@ -31,10 +31,14 @@ Dazu gibt es Charts als Linie, Fläche oder Candlestick und eine Chartanalyse mi
 
 ### Mein Portfolio
 
-Hier trage ich meine Aktien und ETFs mit Stückzahl ein. Die Auswertung ist in fünf Tabs aufgeteilt:
+Hier trage ich meine Aktien und ETFs mit Stückzahl ein. Jede Position ist außerdem als **Core** (die langfristige Basis, z. B. ein Welt-ETF) oder **Nicht-Core** (Beimischungen, z. B. Einzelaktien) eingestuft. Neue ETFs sind standardmäßig Core, Aktien Nicht-Core; ändern lässt sich das beim Hinzufügen oder später unter „Positionen bearbeiten“.
+
+Über den Tabs wählt man, ob alles, nur Core oder nur Nicht-Core ausgewertet wird. Die Anteile beziehen sich dann auf die gewählte Gruppe. Daneben stellt man den Zeitraum ein: per Schnellauswahl (1M bis 5J, Max = 10 Jahre) oder frei über einen Datums-Slider. Alle Tabs rechnen mit diesem Zeitraum.
+
+Die Auswertung ist in fünf Tabs aufgeteilt:
 
 - **Übersicht:** Depotwert, Anteil jeder Position, Entwicklung im gewählten Zeitraum.
-- **Depot-Chart:** Verlauf des Depotwerts, alle Positionen im Vergleich oder das Depot gegen einen Index (MSCI World, S&P 500, DAX …). Der Zeitraum ist frei wählbar. Darunter stehen Rendite, Volatilität, maximaler Rückgang und Beta.
+- **Depot-Chart:** Verlauf des Depotwerts, alle Positionen im Vergleich oder das Depot gegen einen Index (MSCI World, S&P 500, DAX …) und Core gegen Nicht-Core. Darunter stehen Rendite, Volatilität, maximaler Rückgang und Beta.
 - **Einzelanalyse:** jede Position einzeln, mit denselben Scores und Charts wie in den Watchlists. Bei ETFs werden stattdessen Sektoren und die größten Positionen gezeigt.
 - **Scores & Empfehlungen:** Buy-&-Hold- und Buffett-Score für das ganze Depot, gewichtet nach Positionswert. Man sieht, welche Aktien den Schnitt drücken und bei welchen Kennzahlen das Depot schwach ist. Außerdem lässt sich durchrechnen, wie sich die Scores ändern würden, wenn man eine Aktie aus den Watchlists dazukauft.
 - **Diversifikation:** Verteilung auf Sektoren, Regionen und Währungen, Konzentration auf einzelne Werte und Korrelation der Positionen, jeweils mit Hinweisen, wo das Depot einseitig ist.
