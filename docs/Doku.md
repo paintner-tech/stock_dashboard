@@ -191,3 +191,22 @@ Die Anzahl N ist einstellbar (Standard: 5). Der Filter wirkt auf den Chart und d
 | Abstand MSCI World (pp) | Rendite der Aktie minus Rendite des MSCI World im selben Zeitraum, in Prozentpunkten |
 
 Als Stellvertreter für den MSCI World dient der **iShares Core MSCI World UCITS ETF (EUNL.DE)**, der an der Xetra in EUR notiert. Dividenden sind in keiner Kennzahl enthalten. Die Formeln stehen in den [Grundlagen](Math.md#8-normierte-wertentwicklung).
+
+## 💱 4. Währungsumrechnung in EUR
+
+Alle Kurse werden in Euro angezeigt. Für Aktien in Fremdwährung lädt das Dashboard die historischen Tageskurse des Wechselkurses `EUR<Währung>=X` (z. B. `EURUSD=X`) und rechnet **jeden Kursbalken mit dem Wechselkurs seines Handelstages** um:
+
+$$
+P^{EUR}_t=\frac{P_t}{FX_t}
+$$
+
+$FX_t$ ist der Schlusskurs des Wechselkurses (Einheiten Fremdwährung je Euro) am Handelstag des Balkens. Intraday-Balken eines Tages verwenden denselben Tageskurs. Fehlt an einem Tag ein Wechselkurs (z. B. Feiertag), gilt der letzte bekannte Kurs davor.
+
+Dadurch enthält die Rendite in EUR auch den **Währungseffekt**: Steigt eine US-Aktie in Dollar um 10 % und wird der Dollar gleichzeitig 5 % schwächer, liegt die Rendite in Euro bei etwa +4,5 %.
+
+**Aktuelle Kennzahlen** wie Vortagesschluss, 52-Wochen-Hoch/-Tief, Dividende und Gewinn je Aktie werden mit dem aktuellen Wechselkurs umgerechnet.
+
+**Unterwährungen:** Börsen wie London notieren in Pence (`GBp`). Kurse werden dann zuerst durch 100 geteilt und anschließend aus Pfund umgerechnet. Dividende und Gewinn je Aktie liefert Yahoo bereits in Pfund.
+
+Kann der Wechselkurs nicht geladen werden, bleiben die Kurse in Originalwährung und werden auch so beschriftet.
+

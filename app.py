@@ -12,6 +12,7 @@ from buffett_score import calculate_buffett_score
 from trading_score import calculate_trading_score
 from fundamental_analysis import show_fundamental_analysis
 from comparison import show_comparison_tab
+from fx import convert_hist_to_eur, fetch_fx_history, normalize_currency
 
 # Importiere die erweiterte Chartanalyse (Dialog-Funktion)
 try:
@@ -116,26 +117,36 @@ def load_stock_data(ticker, period):
 
     info = stock.info.copy()
 
-    original_currency = info.get('currency', 'USD').upper()
+    # Waehrung bevorzugt aus den Metadaten der Kursdaten: Die gehoeren sicher zu den
+    # geladenen Kursen und sind auch da, wenn Yahoo die info-Abfrage begrenzt.
+    try:
+        raw_currency = (stock.history_metadata or {}).get('currency') or info.get('currency')
+    except Exception:
+        raw_currency = info.get('currency')
+    original_currency, divisor = normalize_currency(raw_currency)
+    if raw_currency:
+        info['currency'] = raw_currency  # Originalangabe (z. B. GBp), solange nicht umgerechnet
 
-    if original_currency != 'EUR' and not hist.empty:
+    # Unbekannte Waehrung: nicht raten, Kurse bleiben unveraendert
+    if raw_currency and original_currency != 'EUR' and not hist.empty:
         try:
-            fx_ticker = f"EUR{original_currency}=X"
-            fx_data = yf.Ticker(fx_ticker).history(period="5d")
+            fx_close = fetch_fx_history(original_currency, hist.index.min())
+            if not fx_close.empty:
+                # Tagesgenau: jeder Kursbalken mit dem Wechselkurs seines Handelstages
+                hist, _ = convert_hist_to_eur(hist, fx_close, divisor)
 
-            if not fx_data.empty:
-                rate = fx_data['Close'].iloc[-1]
-                if rate > 0:
-                    for col in ['Open', 'High', 'Low', 'Close']:
-                        if col in hist.columns:
-                            hist[col] = hist[col] / rate
+                # Aktuelle Kennzahlen (Vortag, 52 Wochen, Dividende, EPS) mit dem aktuellen Kurs
+                current_rate = fx_close.dropna().iloc[-1]
+                # Kurswerte stehen ggf. in der Unterwaehrung (z. B. Pence), Dividende und EPS
+                # liefert Yahoo in der Hauptwaehrung (z. B. Pfund).
+                price_keys = ['previousClose', 'open', 'dayLow', 'dayHigh', 'fiftyTwoWeekLow', 'fiftyTwoWeekHigh']
+                for key in price_keys + ['dividendRate', 'forwardEps', 'trailingEps']:
+                    if key in info and info[key] is not None:
+                        key_divisor = divisor if key in price_keys else 1.0
+                        info[key] = info[key] / key_divisor / current_rate
 
-                    for key in ['previousClose', 'open', 'dayLow', 'dayHigh', 'fiftyTwoWeekLow', 'fiftyTwoWeekHigh', 'dividendRate', 'forwardEps', 'trailingEps']:
-                        if key in info and info[key] is not None:
-                            info[key] = info[key] / rate
-
-            info['currency'] = 'EUR'
-            info['original_currency'] = original_currency
+                info['currency'] = 'EUR'
+                info['original_currency'] = original_currency
         except Exception:
             pass
 

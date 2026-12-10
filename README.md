@@ -25,7 +25,7 @@ Chartanalyse-Modul: Automatisiert die Auswertung von Kursdaten und übersetzt te
 ## 🚀 Features
 
 - **Multi-Scoring Engine:** Detaillierte Auswertung nach Buy & Hold (interpolierte Qualität & Bewertung), Buffett Burggraben-Kriterien und Momentum-Trading.
-- **Echte EUR-Performance:** Tagesgenauer Abgleich historischer Wechselkurse (`pd.merge`) zur korrekten Darstellung von US-Aktien in Euro.
+- **Echte EUR-Performance:** Jeder Kursbalken wird mit dem Wechselkurs seines Handelstages in Euro umgerechnet (`pd.merge_asof`, siehe `fx.py`). Renditen enthalten damit auch den Währungseffekt. Kurse in Pence (London) werden automatisch berücksichtigt.
 - **Kategorien & Persistence:** Dynamische Dashboard-Erstellung und Verwaltung via `config.json`.
 - **Interaktive Charts:** Plotly-Visualisierungen (Linie, Fläche, Candlestick) mit Intraday-Tagesverlauf.
 - **Chartanalyse:** Übersetzt rohe Kursdaten automatisiert in klare Aussagen über Trendrichtung, Marktstärke und kritische Preiszonen.
