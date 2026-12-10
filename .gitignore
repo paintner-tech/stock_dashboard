@@ -12,3 +12,6 @@ Thumbs.db
 dist/
 build/
 *.log
+
+# Persönliche Depotbestände (nur lokal)
+config/portfolio.json

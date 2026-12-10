@@ -160,3 +160,55 @@ Der Trading-Score startet bei **50 Punkten**. Er bewertet das Momentum im ausgew
 | 52-Wochen-Hoch | Mehr als 30 % unter dem Hoch | −10 |
 
 Alle übrigen Werte bringen für das jeweilige Kriterium 0 Zusatzpunkte. Bei weniger als sechs gültigen Schlusskursen gibt die Funktion 50 Punkte zurück. Hohe Volatilität bringt auch dann Pluspunkte, wenn die Schwankungen überwiegend durch fallende Kurse entstanden sind.
+
+## 🏁 3. Vergleich & Rangliste
+
+Der Tab **Vergleich & Rangliste** stellt alle Aktien des aktiven Dashboards im gewählten Zeitfenster nebeneinander. Alle Kurse sind in EUR umgerechnet.
+
+Denselben Tab gibt es auch unter **Mein Portfolio**. Dort werden die eigenen Positionen im oben gewählten Zeitraum verglichen, die Rangliste zeigt zusätzlich den **Anteil** jeder Position am heutigen Depotwert der gewählten Gruppe. Als Vergleichswert dient der in der Sidebar gewählte Benchmark (Standard: MSCI World).
+
+### 3.1 Normierte Wertentwicklung
+
+Jede Kursreihe wird auf den Startwert **100** normiert. Ein Wert von 120 bedeutet also +20 % seit Beginn des Zeitraums, 80 bedeutet −20 %. So lassen sich Aktien mit sehr unterschiedlichen Kursen in einem Chart vergleichen.
+
+Mit dem Schalter **Logarithmische Skala** wird die y-Achse logarithmisch dargestellt. Gleiche Abstände entsprechen dann gleichen prozentualen Veränderungen: Der Schritt von 100 auf 110 ist genauso groß wie der von 200 auf 220. Dadurch bleiben auch kleinere Kursbewegungen sichtbar, wenn eine einzelne Aktie stark gestiegen ist. Der MSCI World kann als gestrichelte Linie eingeblendet werden.
+
+### 3.2 Top-/Flop-Filter
+
+| Auswahl | Wirkung |
+| --- | --- |
+| Alle | Alle Aktien, sortiert nach Rendite (beste zuerst) |
+| Top | Die N Aktien mit der höchsten Rendite im Zeitraum |
+| Flop | Die N Aktien mit der niedrigsten Rendite im Zeitraum (schlechteste zuerst) |
+
+Die Anzahl N ist einstellbar (Standard: 5). Der Filter wirkt auf den Chart und die Rangliste.
+
+### 3.3 Kennzahlen der Rangliste
+
+| Spalte | Bedeutung |
+| --- | --- |
+| Rendite % | Veränderung vom ersten zum letzten Schlusskurs im Zeitraum |
+| Volatilität % p.a. | Annualisierte Standardabweichung der Renditen je Kursbalken |
+| Max. Drawdown % | Größter Rückgang von einem bisherigen Höchststand bis zu einem späteren Tief im Zeitraum |
+| Abstand MSCI World (pp) | Rendite der Aktie minus Rendite des MSCI World im selben Zeitraum, in Prozentpunkten |
+
+Als Stellvertreter für den MSCI World dient der **iShares Core MSCI World UCITS ETF (EUNL.DE)**, der an der Xetra in EUR notiert. Dividenden sind in keiner Kennzahl enthalten. Die Formeln stehen in den [Grundlagen](Math.md#8-normierte-wertentwicklung).
+
+## 💱 4. Währungsumrechnung in EUR
+
+Alle Kurse werden in Euro angezeigt. Für Aktien in Fremdwährung lädt das Dashboard die historischen Tageskurse des Wechselkurses `EUR<Währung>=X` (z. B. `EURUSD=X`) und rechnet **jeden Kursbalken mit dem Wechselkurs seines Handelstages** um:
+
+$$
+P^{EUR}_t=\frac{P_t}{FX_t}
+$$
+
+$FX_t$ ist der Schlusskurs des Wechselkurses (Einheiten Fremdwährung je Euro) am Handelstag des Balkens. Intraday-Balken eines Tages verwenden denselben Tageskurs. Fehlt an einem Tag ein Wechselkurs (z. B. Feiertag), gilt der letzte bekannte Kurs davor.
+
+Dadurch enthält die Rendite in EUR auch den **Währungseffekt**: Steigt eine US-Aktie in Dollar um 10 % und wird der Dollar gleichzeitig 5 % schwächer, liegt die Rendite in Euro bei etwa +4,5 %.
+
+**Aktuelle Kennzahlen** wie Vortagesschluss, 52-Wochen-Hoch/-Tief, Dividende und Gewinn je Aktie werden mit dem aktuellen Wechselkurs umgerechnet.
+
+**Unterwährungen:** Börsen wie London notieren in Pence (`GBp`). Kurse werden dann zuerst durch 100 geteilt und anschließend aus Pfund umgerechnet. Dividende und Gewinn je Aktie liefert Yahoo bereits in Pfund.
+
+Kann der Wechselkurs nicht geladen werden, bleiben die Kurse in Originalwährung und werden auch so beschriftet.
+
