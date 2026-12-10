@@ -1,64 +1,101 @@
-# 📈 Stock Dashboard
+# Stock Dashboard
 
-Dashboard:
-Ein modulares Aktien-Analyse-Dashboard auf Basis von Python, Streamlit und yfinance. Bewertet Aktien nach verschiedenen Strategien (Buy & Hold, Buffett Value Investing, Trading) mit tagesgenauer EUR-Währungsumrechnung.
-
-Chartanalyse:
-Chartanalyse-Modul: Automatisiert die Auswertung von Kursdaten und übersetzt technische Indikatoren in klare Aussagen über Trendrichtung, Marktstärke und kritische Preiszonen.
-
-## Hinweis zur Nutzung
+Ein kleines Aktien-Dashboard mit Python, Streamlit und yfinance. Ich nutze es, um Aktien aus meinen Watchlists zu vergleichen und mein eigenes Depot im Blick zu behalten. Alle Kurse werden tagesgenau in Euro umgerechnet, also mit dem Wechselkurs des jeweiligen Handelstages.
 
 > [!WARNING]
-> **Keine Anlageberatung.** Das Aktien-Dashboard dient der Information und der eigenen Analyse. Es gibt keine Kauf- oder Verkaufsempfehlungen.
+> **Keine Anlageberatung.** Das Dashboard ist für die eigene Analyse gedacht und gibt keine Kauf- oder Verkaufsempfehlungen.
 >
-> Die Scores werden anhand festgelegter Regeln aus Kurs- und Fundamentaldaten berechnet. Ein hoher Score zeigt, dass eine Aktie nach diesen Regeln viele Punkte erhält. Er gibt keine Auskunft darüber, wie wahrscheinlich ein Kursgewinn ist.
+> Die Scores entstehen aus festen Regeln auf Basis von Kurs- und Fundamentaldaten. Ein hoher Score heißt nur, dass eine Aktie nach diesen Regeln viele Punkte bekommt, nicht dass sie steigen wird.
 >
-> Die verwendeten Daten können unvollständig, fehlerhaft oder verzögert sein. Prüfe die Daten, bevor du sie für eine Anlageentscheidung verwendest.
+> Die Daten von Yahoo Finance können unvollständig, fehlerhaft oder verzögert sein. Vor einer Anlageentscheidung also lieber nochmal selbst nachschauen.
 
-
-
-
-## Übersicht
 ![Pic1](bilder/dashboard1.png)
 ![Pic2](bilder/dashboard2.png)
 ![Pic3](bilder/chart.png)
-## 🚀 Features
 
-- **Multi-Scoring Engine:** Detaillierte Auswertung nach Buy & Hold (interpolierte Qualität & Bewertung), Buffett Burggraben-Kriterien und Momentum-Trading.
-- **Echte EUR-Performance:** Jeder Kursbalken wird mit dem Wechselkurs seines Handelstages in Euro umgerechnet (`pd.merge_asof`, siehe `fx.py`). Renditen enthalten damit auch den Währungseffekt. Kurse in Pence (London) werden automatisch berücksichtigt.
-- **Kategorien & Persistence:** Dynamische Dashboard-Erstellung und Verwaltung via `config.json`.
-- **Interaktive Charts:** Plotly-Visualisierungen (Linie, Fläche, Candlestick) mit Intraday-Tagesverlauf.
-- **Chartanalyse:** Übersetzt rohe Kursdaten automatisiert in klare Aussagen über Trendrichtung, Marktstärke und kritische Preiszonen.
-- **Vergleich & Rangliste:** Eigener Tab mit auf 100 normierter Wertentwicklung (wahlweise logarithmisch), Top-/Flop-Filter nach Rendite und Rangliste mit Rendite, Volatilität, maximalem Drawdown und Abstand zum MSCI World (EUNL.DE).
+## Was es kann
 
-## 🛠️ Installation & Start
+Oben in der Sidebar lässt sich zwischen zwei Ansichten wechseln.
 
-1. Repository klonen:
-   ```bash
-   git clone [https://github.com/DEIN_USERNAME/stock_dashboard.git](https://github.com/DEIN_USERNAME/stock_dashboard.git)
-   cd stock_dashboard# stock_dashboard
-   ```
-2. Viruelle Umgebung erstellen und aktivieren:
-   ```
-   python3 -m venv venv
-   source venv/bin/activate  # Unter Windows: venv\Scripts\activate
-   ```
-3. Abhängigkeiten installieren:
-   ```
-   pip install -r requirements.txt
-   ```
-4. Dashboard starten:
-   ```
-   streamlit run app.py
-   ```
+### Watchlist-Dashboards
 
-5. Tests ausführen (optional):
-   ```
-   python3 -m unittest discover -s tests
-   ```
+Bis zu vier Dashboards mit eigenen Aktienlisten, z. B. „Tech“ oder „Beobachten“. Aktien sucht man per Name oder Ticker und fügt sie direkt hinzu. Die Listen werden in `config/config.json` gespeichert.
 
-   Mehr Informationen finden Sie in unserer [Dokumentation](docs/Doku.md).
+Jede Aktie bekommt drei Scores:
 
+- **Buy & Hold:** Qualität (Marge, Eigenkapitalrendite, Verschuldung) und Bewertung (KGV, KBV). Die Schwellen lassen sich in `config/buy_and_hold_score.json` anpassen.
+- **Buffett:** strenger Value-Ansatz mit Burggraben, Bilanz und Sicherheitsmarge.
+- **Trading:** kurzfristiges Momentum.
 
-   
+Dazu gibt es Charts als Linie, Fläche oder Candlestick und eine Chartanalyse mit RSI, gleitenden Durchschnitten, Bollinger-Bändern sowie Unterstützungen und Widerständen.
 
+Im Tab **Vergleich & Rangliste** stehen alle Aktien eines Dashboards nebeneinander: Wertentwicklung auf 100 normiert (wahlweise logarithmisch), Top-/Flop-Filter nach Rendite und eine Rangliste mit Rendite, Volatilität, maximalem Drawdown und Abstand zum MSCI World (EUNL.DE).
+
+### Mein Portfolio
+
+Hier trage ich meine Aktien und ETFs mit Stückzahl ein. Jede Position ist außerdem als **Core** (die langfristige Basis, z. B. ein Welt-ETF) oder **Nicht-Core** (Beimischungen, z. B. Einzelaktien) eingestuft. Neue ETFs sind standardmäßig Core, Aktien Nicht-Core; ändern lässt sich das beim Hinzufügen oder später in der Tabelle „Positionen bearbeiten“ oben im Portfolio.
+
+Über den Tabs wählt man, ob alles, nur Core oder nur Nicht-Core ausgewertet wird. Die Anteile beziehen sich dann auf die gewählte Gruppe. Daneben stellt man den Zeitraum ein: per Schnellauswahl (1M bis 5J, Max = 10 Jahre) oder frei über einen Datums-Slider. Alle Tabs rechnen mit diesem Zeitraum.
+
+Die Auswertung ist in sechs Tabs aufgeteilt:
+
+- **Übersicht:** Depotwert, Anteil jeder Position, Entwicklung im gewählten Zeitraum.
+- **Depot-Chart:** Verlauf des Depotwerts, alle Positionen im Vergleich oder das Depot gegen einen Index (MSCI World, S&P 500, DAX …) und Core gegen Nicht-Core. Darunter stehen Rendite, Volatilität, maximaler Rückgang und Beta.
+- **Vergleich & Rangliste:** wie in den Watchlists, für die eigenen Positionen und mit ihrem Anteil am Depot. Verglichen wird mit dem gewählten Benchmark.
+- **Einzelanalyse:** jede Position einzeln, mit denselben Scores und Charts wie in den Watchlists. Bei ETFs werden stattdessen Sektoren und die größten Positionen gezeigt.
+- **Scores & Empfehlungen:** Buy-&-Hold- und Buffett-Score für das ganze Depot, gewichtet nach Positionswert. Man sieht, welche Aktien den Schnitt drücken und bei welchen Kennzahlen das Depot schwach ist. Außerdem lässt sich durchrechnen, wie sich die Scores ändern würden, wenn man eine Aktie aus den Watchlists dazukauft.
+- **Diversifikation:** Verteilung auf Sektoren, Regionen und Währungen, Konzentration auf einzelne Werte und Korrelation der Positionen, jeweils mit Hinweisen, wo das Depot einseitig ist.
+
+Ein paar Einschränkungen:
+
+- Der Verlauf rechnet mit den aktuellen Stückzahlen, frühere Käufe und Verkäufe sind nicht enthalten.
+- ETFs bekommen keinen eigenen Score, weil es für sie keine Unternehmenskennzahlen gibt. In der Diversifikation zählen sie aber mit.
+- Die Region eines ETFs wird aus seinem Namen abgeleitet, da yfinance keine Länderaufteilung liefert.
+
+**Datenschutz:** Die Bestände liegen nur lokal in `config/portfolio.json`. Die Datei steht in der `.gitignore` und landet nicht auf GitHub.
+
+## Installation
+
+```bash
+git clone https://github.com/paintner-tech/stock_dashboard.git
+cd stock_dashboard
+```
+
+Virtuelle Umgebung anlegen (optional, aber empfohlen):
+
+```bash
+python3 -m venv venv
+source venv/bin/activate   # Windows: venv\Scripts\activate
+```
+
+Abhängigkeiten installieren und starten:
+
+```bash
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+Danach läuft das Dashboard unter http://localhost:8501.
+
+Tests ausführen:
+
+```bash
+python3 -m unittest discover -s tests
+```
+
+## Dateien
+
+| Datei | Inhalt |
+| --- | --- |
+| `app.py` | Einstieg, Watchlist-Dashboards |
+| `portfolio.py` | Oberfläche der Portfolio-Ansicht |
+| `portfolio_analysis.py` | Berechnungen fürs Portfolio |
+| `comparison.py` | Vergleich & Rangliste (Watchlist und Portfolio) |
+| `fx.py` | tagesgenaue Umrechnung in EUR für die Watchlists |
+| `tests/` | Unittests |
+| `buy_and_hold_score.py`, `buffett_score.py`, `trading_score.py` | die drei Scores |
+| `chart_analysis.py` | technische Chartanalyse |
+| `fundamental_analysis.py` | Einordnung der Fundamentaldaten |
+| `config/` | Einstellungen und Watchlists, lokal auch das Portfolio |
+
+Mehr zu den Kennzahlen und Formeln steht in der [Dokumentation](docs/Doku.md).

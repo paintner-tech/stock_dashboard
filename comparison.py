@@ -121,38 +121,39 @@ def filter_top_flop(returns, mode=FILTER_ALL, n=5):
     return tickers
 
 
-def build_ranking_table(rows):
+def build_ranking_table(rows, benchmark_name="MSCI World"):
     """Erstellt die Rangliste als DataFrame, sortiert nach Rendite absteigend.
 
-    rows: Liste von dicts mit name, ticker und den Schlüsseln aus compute_metrics.
+    rows: Liste von dicts mit name, ticker und den Schlüsseln aus compute_metrics,
+    optional "weight" (Anteil am Depot in Prozent, nur im Portfolio).
+    benchmark_name: Name des Vergleichswerts für die Spalte "Abstand ...".
     """
-    columns = ["Rang", "Aktie", "Ticker", "Rendite %", "Volatilität % p.a.",
-               "Max. Drawdown %", "Abstand MSCI World (pp)"]
+    diff_col = f"Abstand {benchmark_name} (pp)"
+    has_weight = any(r.get("weight") is not None for r in rows)
+    columns = ["Rang", "Aktie", "Ticker"] + (["Anteil %"] if has_weight else []) + [
+        "Rendite %", "Volatilität % p.a.", "Max. Drawdown %", diff_col]
     if not rows:
         return pd.DataFrame(columns=columns)
     df = pd.DataFrame([{
         "Aktie": r["name"],
         "Ticker": r["ticker"],
+        "Anteil %": r.get("weight"),
         "Rendite %": r["return"],
         "Volatilität % p.a.": r["volatility"],
         "Max. Drawdown %": r["max_drawdown"],
-        "Abstand MSCI World (pp)": r["vs_benchmark"],
+        diff_col: r["vs_benchmark"],
     } for r in rows])
     df = df.sort_values("Rendite %", ascending=False, na_position="last").reset_index(drop=True)
     df.insert(0, "Rang", range(1, len(df) + 1))
     return df[columns]
 
 
-def show_comparison_tab(tickers, timeframe, timeframe_label, load_stock_data):
-    """Zeichnet den Tab "Vergleich & Rangliste".
+def load_watchlist_series(tickers, timeframe, load_stock_data):
+    """Lädt Schlusskurse in EUR für die Watchlist über load_stock_data aus app.py.
 
-    load_stock_data ist die gecachte Ladefunktion aus app.py und liefert
-    (hist, info) mit Kursen in EUR.
+    Rückgabe: (dict Ticker -> (Kursreihe, Name), Liste fehlgeschlagener Ticker).
     """
-    st.subheader(f"Vergleich & Rangliste | Zeitraum: {timeframe_label}")
-
-    data = {}
-    failed = []
+    data, failed = {}, []
     for ticker in tickers:
         try:
             hist, info = load_stock_data(ticker, timeframe)
@@ -165,22 +166,50 @@ def show_comparison_tab(tickers, timeframe, timeframe_label, load_stock_data):
             continue
         name = " ".join(str(info.get("shortName") or ticker).split())
         data[ticker] = (close, name)
+    return data, failed
 
+
+def show_comparison_tab(tickers, timeframe, timeframe_label, load_stock_data):
+    """Zeichnet den Tab "Vergleich & Rangliste" der Watchlist-Dashboards.
+
+    load_stock_data ist die gecachte Ladefunktion aus app.py und liefert
+    (hist, info) mit Kursen in EUR. Benchmark ist immer der MSCI World.
+    """
+    st.subheader(f"Vergleich & Rangliste | Zeitraum: {timeframe_label}")
+
+    data, failed = load_watchlist_series(tickers, timeframe, load_stock_data)
     benchmark_close = None
-    benchmark_return = None
     try:
         bm_hist, _ = load_stock_data(BENCHMARK_TICKER, timeframe)
         if not bm_hist.empty:
             benchmark_close = _clean_close(bm_hist["Close"])
-            benchmark_return = total_return_pct(benchmark_close)
     except Exception:
         benchmark_close = None
 
     if failed:
         st.warning("Keine Kursdaten für: " + ", ".join(failed))
+    render_comparison(data, benchmark_close, "MSCI World", BENCHMARK_LABEL, key_prefix="cmp")
+
+
+def render_comparison(data, benchmark_close, benchmark_name, benchmark_label,
+                      key_prefix="cmp", weights=None, item_label="Aktie"):
+    """Zeichnet Steuerung, normierten Chart und Rangliste.
+
+    data: dict Ticker -> (Schlusskurse in EUR, Name).
+    benchmark_close: Kursreihe des Vergleichswerts im selben Zeitraum oder None.
+    benchmark_name: kurzer Name für Spalten und Texte, z. B. "MSCI World".
+    benchmark_label: Name in der Chart-Legende, z. B. "MSCI World (EUNL.DE)".
+    key_prefix: eindeutiger Präfix für die Streamlit-Widgets.
+    weights: optional dict Ticker -> Anteil am Depot in Prozent.
+    """
+    if benchmark_close is not None:
+        benchmark_close = _clean_close(benchmark_close)
+    benchmark_return = total_return_pct(benchmark_close) if benchmark_close is not None else None
+    has_benchmark = benchmark_close is not None and len(benchmark_close) >= 2
+
     if benchmark_return is None:
-        st.warning(f"Benchmark {BENCHMARK_LABEL} konnte nicht geladen werden, "
-                   "der Abstand zum MSCI World bleibt leer.")
+        st.warning(f"Keine Kursdaten für den Vergleichswert {benchmark_label}, "
+                   f"der Abstand zum {benchmark_name} bleibt leer.")
     if not data:
         st.info("Für diese Auswahl liegen keine Kursdaten vor.")
         return
@@ -189,16 +218,16 @@ def show_comparison_tab(tickers, timeframe, timeframe_label, load_stock_data):
     c1, c2, c3 = st.columns([2, 1, 1])
     with c1:
         mode = st.radio("Anzeigen:", [FILTER_ALL, FILTER_TOP, FILTER_FLOP], horizontal=True,
-                        key="cmp_filter_mode",
+                        key=f"{key_prefix}_filter_mode",
                         help="Top/Flop nach Rendite im gewählten Zeitraum")
     with c2:
         n = st.number_input("Anzahl:", min_value=1, max_value=50,
-                            value=5, step=1, key="cmp_filter_n",
+                            value=5, step=1, key=f"{key_prefix}_filter_n",
                             disabled=(mode == FILTER_ALL))
     with c3:
-        log_scale = st.toggle("Logarithmische Skala", value=True, key="cmp_log_scale")
-        show_benchmark = st.toggle("MSCI World einblenden", value=True, key="cmp_show_benchmark",
-                                   disabled=benchmark_close is None or benchmark_close.empty)
+        log_scale = st.toggle("Logarithmische Skala", value=True, key=f"{key_prefix}_log_scale")
+        show_benchmark = st.toggle(f"{benchmark_name} einblenden", value=True,
+                                   key=f"{key_prefix}_show_benchmark", disabled=not has_benchmark)
 
     metrics = {t: compute_metrics(close, benchmark_return) for t, (close, _) in data.items()}
     selected = filter_top_flop({t: m["return"] for t, m in metrics.items()}, mode, n)
@@ -213,12 +242,12 @@ def show_comparison_tab(tickers, timeframe, timeframe_label, load_stock_data):
             x=norm.index, y=norm, mode="lines", name=f"{ticker}",
             hovertemplate=f"{name}<br>%{{x|%d.%m.%Y %H:%M}}<br>%{{y:.1f}}<extra></extra>",
         ))
-    if show_benchmark and benchmark_close is not None and not benchmark_close.empty:
+    if show_benchmark and has_benchmark:
         norm_bm = normalize_to_100(benchmark_close)
         fig.add_trace(go.Scatter(
-            x=norm_bm.index, y=norm_bm, mode="lines", name=BENCHMARK_LABEL,
+            x=norm_bm.index, y=norm_bm, mode="lines", name=benchmark_label,
             line=dict(color="black", width=2, dash="dash"),
-            hovertemplate=f"{BENCHMARK_LABEL}<br>%{{x|%d.%m.%Y %H:%M}}<br>%{{y:.1f}}<extra></extra>",
+            hovertemplate=f"{benchmark_label}<br>%{{x|%d.%m.%Y %H:%M}}<br>%{{y:.1f}}<extra></extra>",
         ))
     fig.add_hline(y=100, line=dict(color="gray", width=1, dash="dot"))
     fig.update_layout(
@@ -228,15 +257,16 @@ def show_comparison_tab(tickers, timeframe, timeframe_label, load_stock_data):
         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
         hovermode="x unified" if len(selected) <= 8 else "closest",
     )
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, use_container_width=True, key=f"{key_prefix}_chart")
     if log_scale:
         st.caption("Logarithmische Skala: Gleiche Abstände entsprechen gleichen prozentualen "
                    "Veränderungen. So bleiben auch kleinere Kursbewegungen sichtbar.")
 
     # --- Rangliste ---
     st.markdown("#### Rangliste der Einzelpositionen")
-    rows = [{"ticker": t, "name": data[t][1], **metrics[t]} for t in selected]
-    table = build_ranking_table(rows)
+    rows = [{"ticker": t, "name": data[t][1], "weight": (weights or {}).get(t), **metrics[t]}
+            for t in selected]
+    table = build_ranking_table(rows, benchmark_name).rename(columns={"Aktie": item_label})
     if mode == FILTER_FLOP:
         table = table.sort_values("Rendite %", ascending=True).reset_index(drop=True)
         table["Rang"] = range(1, len(table) + 1)
@@ -245,19 +275,21 @@ def show_comparison_tab(tickers, timeframe, timeframe_label, load_stock_data):
         table,
         hide_index=True,
         use_container_width=True,
+        key=f"{key_prefix}_table",
         column_config={
             "Rang": st.column_config.NumberColumn(width="small"),
+            "Anteil %": pct,
             "Rendite %": pct,
             "Volatilität % p.a.": pct,
             "Max. Drawdown %": pct,
-            "Abstand MSCI World (pp)": st.column_config.NumberColumn(format="%+.2f pp"),
+            f"Abstand {benchmark_name} (pp)": st.column_config.NumberColumn(format="%+.2f pp"),
         },
     )
     bm_text = f"{benchmark_return:+.2f} %" if benchmark_return is not None else "N/A"
     st.caption(
-        f"Rendite {BENCHMARK_LABEL} im Zeitraum: **{bm_text}**. "
+        f"Rendite {benchmark_label} im Zeitraum: **{bm_text}**. "
         "Volatilität = annualisierte Standardabweichung der Renditen je Kursbalken. "
         "Max. Drawdown = größter Rückgang von einem Höchststand im Zeitraum. "
-        "Abstand = Rendite der Aktie minus Rendite des MSCI World in Prozentpunkten. "
+        f"Abstand = Rendite minus Rendite des {benchmark_name} in Prozentpunkten. "
         "Spaltenköpfe anklicken, um anders zu sortieren."
     )

@@ -165,6 +165,8 @@ Alle übrigen Werte bringen für das jeweilige Kriterium 0 Zusatzpunkte. Bei wen
 
 Der Tab **Vergleich & Rangliste** stellt alle Aktien des aktiven Dashboards im gewählten Zeitfenster nebeneinander. Alle Kurse sind in EUR umgerechnet.
 
+Denselben Tab gibt es auch unter **Mein Portfolio**. Dort werden die eigenen Positionen im oben gewählten Zeitraum verglichen, die Rangliste zeigt zusätzlich den **Anteil** jeder Position am heutigen Depotwert der gewählten Gruppe. Als Vergleichswert dient der in der Sidebar gewählte Benchmark (Standard: MSCI World).
+
 ### 3.1 Normierte Wertentwicklung
 
 Jede Kursreihe wird auf den Startwert **100** normiert. Ein Wert von 120 bedeutet also +20 % seit Beginn des Zeitraums, 80 bedeutet −20 %. So lassen sich Aktien mit sehr unterschiedlichen Kursen in einem Chart vergleichen.

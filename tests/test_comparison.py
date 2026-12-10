@@ -105,6 +105,21 @@ class TestRangliste(unittest.TestCase):
     def test_leer(self):
         self.assertTrue(build_ranking_table([]).empty)
 
+    def test_anteil_und_benchmark_name(self):
+        rows = [{"ticker": "A", "name": "Alpha", "weight": 60.0, "return": 5.0, "volatility": 20.0,
+                 "max_drawdown": -3.0, "vs_benchmark": 1.0}]
+        df = build_ranking_table(rows, benchmark_name="DAX")
+        self.assertIn("Anteil %", df.columns)
+        self.assertIn("Abstand DAX (pp)", df.columns)
+        self.assertEqual(df["Anteil %"].iloc[0], 60.0)
+
+    def test_ohne_anteil_keine_spalte(self):
+        rows = [{"ticker": "A", "name": "Alpha", "return": 5.0, "volatility": 20.0,
+                 "max_drawdown": -3.0, "vs_benchmark": 1.0}]
+        df = build_ranking_table(rows)
+        self.assertNotIn("Anteil %", df.columns)
+        self.assertIn("Abstand MSCI World (pp)", df.columns)
+
 
 if __name__ == "__main__":
     unittest.main()
