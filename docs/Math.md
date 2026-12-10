@@ -172,7 +172,28 @@ Dabei gilt:
 - $P_t$: Schlusskurs zum Zeitpunkt $t$
 - $P_0$: erster Schlusskurs im Zeitraum
 
-Auf einer logarithmischen Achse wird $\log(I_t)$ abgetragen. Gleiche prozentuale Veränderungen erscheinen dadurch gleich groß.
+### 8.1 Logarithmische Skala
+
+Auf einer logarithmischen Achse wird $\log(I_t)$ abgetragen. Gleiche **prozentuale** Veränderungen sind dadurch gleich lang, auf einer linearen Achse sind es gleiche **absolute** Veränderungen.
+
+$$
+\log(110)-\log(100)=\log(220)-\log(200)=\log(1{,}1)
+$$
+
+| Schritt | Linear | Logarithmisch |
+| --- | --- | --- |
+| 100 → 110 (+10 %) | 10 Einheiten | gleich lang |
+| 200 → 220 (+10 %) | 20 Einheiten, doppelt so lang | gleich lang |
+
+**Erkennungsmerkmal:** Die Abstände 50 → 100 und 100 → 200 sind gleich groß (Halbierung bzw. Verdopplung).
+
+**Lesehilfe:**
+
+- Eine gerade, steigende Linie bedeutet gleichmäßiges prozentuales Wachstum.
+- −50 % ist genauso weit vom Start entfernt wie +100 %. Das passt: Nach −50 % braucht es +100 %, um den Verlust auszugleichen.
+- Starke Ausreißer stauchen die übrigen Linien weniger, kleinere Bewegungen bleiben sichtbar.
+
+**Wann was:** Logarithmisch für Vergleiche mit sehr unterschiedlicher Entwicklung und längere Zeiträume (ab etwa 1 Jahr), linear für kurze Zeiträume mit kleinen Bewegungen.
 
 ---
 
