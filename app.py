@@ -11,6 +11,7 @@ from buy_and_hold_score import calculate_buy_and_hold_score, calculate_buy_and_h
 from buffett_score import calculate_buffett_score
 from trading_score import calculate_trading_score
 from fundamental_analysis import show_fundamental_analysis
+from comparison import show_comparison_tab
 
 # Importiere die erweiterte Chartanalyse (Dialog-Funktion)
 try:
@@ -255,214 +256,221 @@ if st.sidebar.button(f"🗑️ {selected_ticker} löschen"):
         st.sidebar.warning("Mindestens 1 Aktie muss bleiben.")
 
 
-# --- DASHBOARD GRID (Übersicht) ---
-st.subheader(f"Übersicht: {active_cat} ({len(current_tickers)} Aktien in EUR) | Zeitraum: {selected_tf_label}")
+# --- TABS ---
+tab_overview, tab_compare = st.tabs(["📊 Übersicht", "🏁 Vergleich & Rangliste"])
 
-cols = st.columns(4)
+with tab_compare:
+    show_comparison_tab(current_tickers, selected_timeframe, selected_tf_label, load_stock_data)
 
-for idx, ticker in enumerate(current_tickers):
-    col = cols[idx % 4]
-    with col:
-        try:
-            hist, info = load_stock_data(ticker, selected_timeframe)
-            if not hist.empty and len(hist) > 0:
-                last_price = hist['Close'].iloc[-1]
-                prev_price = hist['Close'].iloc[0]
-                pct_change = ((last_price - prev_price) / prev_price) * 100
-                currency = info.get('currency', 'EUR')
+with tab_overview:
+    # --- DASHBOARD GRID (Übersicht) ---
+    st.subheader(f"Übersicht: {active_cat} ({len(current_tickers)} Aktien in EUR) | Zeitraum: {selected_tf_label}")
 
-                last_row = hist.iloc[-1]
-                day_open = last_row.get('Open')
-                if day_open and day_open > 0:
-                    day_change = ((last_price - day_open) / day_open) * 100
-                    day_change_str = f"{day_change:+.2f}%"
-                else:
-                    prev_close = info.get('previousClose')
-                    if prev_close and prev_close > 0:
-                        day_change = ((last_price - prev_close) / prev_close) * 100
+    cols = st.columns(4)
+
+    for idx, ticker in enumerate(current_tickers):
+        col = cols[idx % 4]
+        with col:
+            try:
+                hist, info = load_stock_data(ticker, selected_timeframe)
+                if not hist.empty and len(hist) > 0:
+                    last_price = hist['Close'].iloc[-1]
+                    prev_price = hist['Close'].iloc[0]
+                    pct_change = ((last_price - prev_price) / prev_price) * 100
+                    currency = info.get('currency', 'EUR')
+
+                    last_row = hist.iloc[-1]
+                    day_open = last_row.get('Open')
+                    if day_open and day_open > 0:
+                        day_change = ((last_price - day_open) / day_open) * 100
                         day_change_str = f"{day_change:+.2f}%"
                     else:
-                        day_change_str = "N/A"
+                        prev_close = info.get('previousClose')
+                        if prev_close and prev_close > 0:
+                            day_change = ((last_price - prev_close) / prev_close) * 100
+                            day_change_str = f"{day_change:+.2f}%"
+                        else:
+                            day_change_str = "N/A"
 
-                bh_score = calculate_buy_and_hold_score(info, hist)
-                buffett_score = calculate_buffett_score(info, hist)
-                pe_val = info.get('forwardPE') or info.get('trailingPE')
-                pe_str = f"{pe_val:.1f}" if pe_val is not None else "N/A"
+                    bh_score = calculate_buy_and_hold_score(info, hist)
+                    buffett_score = calculate_buffett_score(info, hist)
+                    pe_val = info.get('forwardPE') or info.get('trailingPE')
+                    pe_str = f"{pe_val:.1f}" if pe_val is not None else "N/A"
 
-                orig_hint = f" ({info.get('original_currency')})" if 'original_currency' in info else ""
+                    orig_hint = f" ({info.get('original_currency')})" if 'original_currency' in info else ""
 
-                col.metric(
-                    label=f"{info.get('shortName', ticker)} ({ticker}){orig_hint}",
-                    value=f"{last_price:.2f} {currency}",
-                    delta=f"Zeitraum: {pct_change:+.2f}%"
-                )
+                    col.metric(
+                        label=f"{info.get('shortName', ticker)} ({ticker}){orig_hint}",
+                        value=f"{last_price:.2f} {currency}",
+                        delta=f"Zeitraum: {pct_change:+.2f}%"
+                    )
 
-                bh_display = f"{bh_score}" if bh_score is not None else "N/A"
-                col.caption(f"☀️ Heute: **{day_change_str}** | 🛡️ B&H: **{bh_display}** | 🎩 Buffett: **{buffett_score}** | KGV: **{pe_str}**")
+                    bh_display = f"{bh_score}" if bh_score is not None else "N/A"
+                    col.caption(f"☀️ Heute: **{day_change_str}** | 🛡️ B&H: **{bh_display}** | 🎩 Buffett: **{buffett_score}** | KGV: **{pe_str}**")
 
-                fig = go.Figure()
-                if selected_chart_type == "Fläche (Area)":
-                    fig.add_trace(go.Scatter(x=hist.index, y=hist['Close'], mode='lines', fill='tozeroy', line=dict(color='green' if pct_change >= 0 else 'red', width=2)))
-                elif selected_chart_type == "Candlestick":
-                    fig.add_trace(go.Candlestick(x=hist.index, open=hist['Open'], high=hist['High'], low=hist['Low'], close=hist['Close']))
+                    fig = go.Figure()
+                    if selected_chart_type == "Fläche (Area)":
+                        fig.add_trace(go.Scatter(x=hist.index, y=hist['Close'], mode='lines', fill='tozeroy', line=dict(color='green' if pct_change >= 0 else 'red', width=2)))
+                    elif selected_chart_type == "Candlestick":
+                        fig.add_trace(go.Candlestick(x=hist.index, open=hist['Open'], high=hist['High'], low=hist['Low'], close=hist['Close']))
+                    else:
+                        fig.add_trace(go.Scatter(x=hist.index, y=hist['Close'], mode='lines', line=dict(color='green' if pct_change >= 0 else 'red', width=2)))
+
+                    fig.update_layout(
+                        height=160,
+                        margin=dict(l=10, r=10, t=10, b=10),
+                        xaxis=dict(visible=True, showticklabels=True),
+                        yaxis=dict(visible=True, showticklabels=True, side='right'),
+                        showlegend=False
+                    )
+                    col.plotly_chart(fig, use_container_width=True)
                 else:
-                    fig.add_trace(go.Scatter(x=hist.index, y=hist['Close'], mode='lines', line=dict(color='green' if pct_change >= 0 else 'red', width=2)))
+                    col.warning(f"Keine Kursdaten für {ticker}")
+            except Exception:
+                col.error(f"Fehler bei {ticker}")
 
-                fig.update_layout(
-                    height=160,
-                    margin=dict(l=10, r=10, t=10, b=10),
-                    xaxis=dict(visible=True, showticklabels=True),
-                    yaxis=dict(visible=True, showticklabels=True, side='right'),
-                    showlegend=False
-                )
-                col.plotly_chart(fig, use_container_width=True)
-            else:
-                col.warning(f"Keine Kursdaten für {ticker}")
-        except Exception:
-            col.error(f"Fehler bei {ticker}")
-
-st.divider()
+    st.divider()
 
 
-# --- DETAIL-ANSICHT & SCORE-BERECHNUNG ---
-if selected_ticker in current_tickers:
-    st.subheader(f"🔍 Detail-Analyse & Scores: {selected_ticker}")
+    # --- DETAIL-ANSICHT & SCORE-BERECHNUNG ---
+    if selected_ticker in current_tickers:
+        st.subheader(f"🔍 Detail-Analyse & Scores: {selected_ticker}")
 
-    hist, info = load_stock_data(selected_ticker, selected_timeframe)
+        hist, info = load_stock_data(selected_ticker, selected_timeframe)
 
-    bh_details = calculate_buy_and_hold_details(info, hist)
-    bh_score = bh_details["score"]
-    quality_score = bh_details["quality_score"]
-    valuation_score = bh_details["valuation_score"]
+        bh_details = calculate_buy_and_hold_details(info, hist)
+        bh_score = bh_details["score"]
+        quality_score = bh_details["quality_score"]
+        valuation_score = bh_details["valuation_score"]
 
-    buffett_score = calculate_buffett_score(info, hist)
-    trade_score = calculate_trading_score(info, hist)
+        buffett_score = calculate_buffett_score(info, hist)
+        trade_score = calculate_trading_score(info, hist)
 
-    if not hist.empty:
-        last_price_det = hist['Close'].iloc[-1]
-        last_row_det = hist.iloc[-1]
-        day_open_det = last_row_det.get('Open')
-        if day_open_det and day_open_det > 0:
-            day_change_det = ((last_price_det - day_open_det) / day_open_det) * 100
-            day_change_det_str = f"{day_change_det:+.2f}%"
-        else:
-            prev_close_det = info.get('previousClose')
-            if prev_close_det and prev_close_det > 0:
-                day_change_det = ((last_price_det - prev_close_det) / prev_close_det) * 100
+        if not hist.empty:
+            last_price_det = hist['Close'].iloc[-1]
+            last_row_det = hist.iloc[-1]
+            day_open_det = last_row_det.get('Open')
+            if day_open_det and day_open_det > 0:
+                day_change_det = ((last_price_det - day_open_det) / day_open_det) * 100
                 day_change_det_str = f"{day_change_det:+.2f}%"
             else:
-                day_change_det_str = "N/A"
-    else:
-        day_change_det_str = "N/A"
-
-    st.markdown(f"**Heutige Tagesperformance:** {day_change_det_str}")
-
-    sc_col1, sc_col2, sc_col3, sc_col4, sc_col5 = st.columns(5)
-    with sc_col1:
-        st.metric(label="🛡️ B&H Gesamt", value=f"{bh_score if bh_score is not None else 'N/A'} / 100")
-        if bh_score is not None: st.progress(bh_score / 100)
-    with sc_col2:
-        st.metric(label="⭐ B&H Qualität", value=f"{quality_score if quality_score is not None else 'N/A'} / 100")
-        if quality_score is not None: st.progress(quality_score / 100)
-    with sc_col3:
-        st.metric(label="🏷️ B&H Bewertung", value=f"{valuation_score if valuation_score is not None else 'N/A'} / 100")
-        if valuation_score is not None: st.progress(valuation_score / 100)
-    with sc_col4:
-        st.metric(label="🎩 Buffett Score", value=f"{buffett_score if buffett_score is not None else 'N/A'} / 100")
-        if buffett_score is not None: st.progress(buffett_score / 100)
-    with sc_col5:
-        st.metric(label="📈 Trading Score", value=f"{trade_score if trade_score is not None else 'N/A'} / 100")
-        if trade_score is not None: st.progress(trade_score / 100)
-
-    # --- FUNDAMENTALDATEN-KURZBEWERTUNG (eigenes Modul) ---
-
-    d_col1, d_col2 = st.columns([2, 1])
-
-    with d_col1:
-        currency = info.get('currency', 'EUR')
-        st.markdown(f"### Kursverlauf in EUR (Echte EUR-Performance) ({selected_tf_label} - {selected_chart_type})")
-
-        fig_detail = go.Figure()
-        if not hist.empty:
-            if selected_chart_type == "Fläche (Area)":
-                fig_detail.add_trace(go.Scatter(x=hist.index, y=hist['Close'], mode='lines', fill='tozeroy', name=selected_ticker, line=dict(color='#1f77b4', width=2)))
-            elif selected_chart_type == "Candlestick":
-                fig_detail.add_trace(go.Candlestick(x=hist.index, open=hist['Open'], high=hist['High'], low=hist['Low'], close=hist['Close'], name=selected_ticker))
-            else:
-                fig_detail.add_trace(go.Scatter(x=hist.index, y=hist['Close'], mode='lines', name=selected_ticker, line=dict(color='#1f77b4', width=2)))
-
-        fig_detail.update_layout(margin=dict(l=20, r=20, t=20, b=20), height=400, xaxis_rangeslider_visible=False)
-        st.plotly_chart(fig_detail, use_container_width=True)
-
-        if st.button(f"🔍 Erweiterte Chartanalyse für {selected_ticker} öffnen", use_container_width=True, key=f"btn_detail_chart_{selected_ticker}"):
-            show_chart_analysis_dialog(selected_ticker, hist, info)
-
-    with d_col2:
-        st.markdown("### Wichtige Fundamentaldaten (in EUR)")
-
-        raw_margin = info.get('profitMargins')
-        profit_margin_str = f"{raw_margin * 100:.2f}%" if raw_margin is not None else 'N/A'
-
-        dividend_rate = info.get('dividendRate')
-        div_abs_str = f"{dividend_rate:.2f} {currency}" if dividend_rate is not None else '0.00 / Keine'
-
-        last_close_price = hist['Close'].iloc[-1] if not hist.empty else None
-        if dividend_rate and last_close_price and last_close_price > 0:
-            div_yield_str = f"{(dividend_rate / last_close_price) * 100:.2f}%"
+                prev_close_det = info.get('previousClose')
+                if prev_close_det and prev_close_det > 0:
+                    day_change_det = ((last_price_det - prev_close_det) / prev_close_det) * 100
+                    day_change_det_str = f"{day_change_det:+.2f}%"
+                else:
+                    day_change_det_str = "N/A"
         else:
-            raw_div = info.get('dividendYield')
-            if raw_div is not None:
-                div_yield_str = f"{raw_div:.2f}%" if raw_div > 1.0 else f"{raw_div * 100:.2f}%"
+            day_change_det_str = "N/A"
+
+        st.markdown(f"**Heutige Tagesperformance:** {day_change_det_str}")
+
+        sc_col1, sc_col2, sc_col3, sc_col4, sc_col5 = st.columns(5)
+        with sc_col1:
+            st.metric(label="🛡️ B&H Gesamt", value=f"{bh_score if bh_score is not None else 'N/A'} / 100")
+            if bh_score is not None: st.progress(bh_score / 100)
+        with sc_col2:
+            st.metric(label="⭐ B&H Qualität", value=f"{quality_score if quality_score is not None else 'N/A'} / 100")
+            if quality_score is not None: st.progress(quality_score / 100)
+        with sc_col3:
+            st.metric(label="🏷️ B&H Bewertung", value=f"{valuation_score if valuation_score is not None else 'N/A'} / 100")
+            if valuation_score is not None: st.progress(valuation_score / 100)
+        with sc_col4:
+            st.metric(label="🎩 Buffett Score", value=f"{buffett_score if buffett_score is not None else 'N/A'} / 100")
+            if buffett_score is not None: st.progress(buffett_score / 100)
+        with sc_col5:
+            st.metric(label="📈 Trading Score", value=f"{trade_score if trade_score is not None else 'N/A'} / 100")
+            if trade_score is not None: st.progress(trade_score / 100)
+
+        # --- FUNDAMENTALDATEN-KURZBEWERTUNG (eigenes Modul) ---
+
+        d_col1, d_col2 = st.columns([2, 1])
+
+        with d_col1:
+            currency = info.get('currency', 'EUR')
+            st.markdown(f"### Kursverlauf in EUR (Echte EUR-Performance) ({selected_tf_label} - {selected_chart_type})")
+
+            fig_detail = go.Figure()
+            if not hist.empty:
+                if selected_chart_type == "Fläche (Area)":
+                    fig_detail.add_trace(go.Scatter(x=hist.index, y=hist['Close'], mode='lines', fill='tozeroy', name=selected_ticker, line=dict(color='#1f77b4', width=2)))
+                elif selected_chart_type == "Candlestick":
+                    fig_detail.add_trace(go.Candlestick(x=hist.index, open=hist['Open'], high=hist['High'], low=hist['Low'], close=hist['Close'], name=selected_ticker))
+                else:
+                    fig_detail.add_trace(go.Scatter(x=hist.index, y=hist['Close'], mode='lines', name=selected_ticker, line=dict(color='#1f77b4', width=2)))
+
+            fig_detail.update_layout(margin=dict(l=20, r=20, t=20, b=20), height=400, xaxis_rangeslider_visible=False)
+            st.plotly_chart(fig_detail, use_container_width=True)
+
+            if st.button(f"🔍 Erweiterte Chartanalyse für {selected_ticker} öffnen", use_container_width=True, key=f"btn_detail_chart_{selected_ticker}"):
+                show_chart_analysis_dialog(selected_ticker, hist, info)
+
+        with d_col2:
+            st.markdown("### Wichtige Fundamentaldaten (in EUR)")
+
+            raw_margin = info.get('profitMargins')
+            profit_margin_str = f"{raw_margin * 100:.2f}%" if raw_margin is not None else 'N/A'
+
+            dividend_rate = info.get('dividendRate')
+            div_abs_str = f"{dividend_rate:.2f} {currency}" if dividend_rate is not None else '0.00 / Keine'
+
+            last_close_price = hist['Close'].iloc[-1] if not hist.empty else None
+            if dividend_rate and last_close_price and last_close_price > 0:
+                div_yield_str = f"{(dividend_rate / last_close_price) * 100:.2f}%"
             else:
-                div_yield_str = 'N/A'
+                raw_div = info.get('dividendYield')
+                if raw_div is not None:
+                    div_yield_str = f"{raw_div:.2f}%" if raw_div > 1.0 else f"{raw_div * 100:.2f}%"
+                else:
+                    div_yield_str = 'N/A'
 
-        kbv = info.get('priceToBook')
-        kbv_str = f"{kbv:.2f}" if kbv is not None else 'N/A'
+            kbv = info.get('priceToBook')
+            kbv_str = f"{kbv:.2f}" if kbv is not None else 'N/A'
 
-        beta_val = info.get('beta', 'N/A')
-        beta_str = f"{beta_val:.2f}" if isinstance(beta_val, (int, float)) else 'N/A'
+            beta_val = info.get('beta', 'N/A')
+            beta_str = f"{beta_val:.2f}" if isinstance(beta_val, (int, float)) else 'N/A'
 
-        trailing_eps = info.get('trailingEps')
-        trailing_eps_str = f"{trailing_eps:.2f} {currency}" if isinstance(trailing_eps, (int, float)) else 'N/A'
+            trailing_eps = info.get('trailingEps')
+            trailing_eps_str = f"{trailing_eps:.2f} {currency}" if isinstance(trailing_eps, (int, float)) else 'N/A'
 
-        forward_eps = info.get('forwardEps')
-        forward_eps_str = f"{forward_eps:.2f} {currency}" if isinstance(forward_eps, (int, float)) else 'N/A'
+            forward_eps = info.get('forwardEps')
+            forward_eps_str = f"{forward_eps:.2f} {currency}" if isinstance(forward_eps, (int, float)) else 'N/A'
 
-        earnings_growth = info.get('earningsGrowth')
-        earnings_growth_str = f"{earnings_growth * 100:.2f}%" if earnings_growth is not None else 'N/A'
+            earnings_growth = info.get('earningsGrowth')
+            earnings_growth_str = f"{earnings_growth * 100:.2f}%" if earnings_growth is not None else 'N/A'
 
-        if 'original_currency' in info:
-            st.info(f"💱 Umgerechnet von Original-Währung: **{info['original_currency']}**")
+            if 'original_currency' in info:
+                st.info(f"💱 Umgerechnet von Original-Währung: **{info['original_currency']}**")
 
-        st.write(f"**Sektor:** {info.get('sector', 'N/A')}")
-        st.write(f"**Beta (Marktsensitivität):** {beta_str}")
-        st.write(f"**EPS (Trailing):** {trailing_eps_str}")
-        st.write(f"**EPS (Forward):** {forward_eps_str}")
-        st.write(f"**KGV (Trailing P/E):** {info.get('trailingPE', 'N/A')}")
-        st.write(f"**KGV (Forward P/E):** {info.get('forwardPE', 'N/A')}")
-        st.write(f"**KBV (Price-to-Book):** {kbv_str}")
-        st.write(f"**Erw. Gewinnwachstum:** {earnings_growth_str}")
-        st.write(f"**Dividende (absolut):** {div_abs_str}")
-        st.write(f"**Dividendenrendite:** {div_yield_str}")
-        st.write(f"**Gewinnmarge:** {profit_margin_str}")
-        st.write(f"**52-Wochen Hoch:** {info.get('fiftyTwoWeekHigh', 'N/A')} {currency}")
-        st.write(f"**52-Wochen Tief:** {info.get('fiftyTwoWeekLow', 'N/A')} {currency}")
+            st.write(f"**Sektor:** {info.get('sector', 'N/A')}")
+            st.write(f"**Beta (Marktsensitivität):** {beta_str}")
+            st.write(f"**EPS (Trailing):** {trailing_eps_str}")
+            st.write(f"**EPS (Forward):** {forward_eps_str}")
+            st.write(f"**KGV (Trailing P/E):** {info.get('trailingPE', 'N/A')}")
+            st.write(f"**KGV (Forward P/E):** {info.get('forwardPE', 'N/A')}")
+            st.write(f"**KBV (Price-to-Book):** {kbv_str}")
+            st.write(f"**Erw. Gewinnwachstum:** {earnings_growth_str}")
+            st.write(f"**Dividende (absolut):** {div_abs_str}")
+            st.write(f"**Dividendenrendite:** {div_yield_str}")
+            st.write(f"**Gewinnmarge:** {profit_margin_str}")
+            st.write(f"**52-Wochen Hoch:** {info.get('fiftyTwoWeekHigh', 'N/A')} {currency}")
+            st.write(f"**52-Wochen Tief:** {info.get('fiftyTwoWeekLow', 'N/A')} {currency}")
 
-    # --- AUSKLABBARER ERKLÄRUNGS-CRASHKURS ZU DEN KENNZAHLEN ---
-    st.markdown("---")
-    show_fundamental_analysis(info)
+        # --- AUSKLABBARER ERKLÄRUNGS-CRASHKURS ZU DEN KENNZAHLEN ---
+        st.markdown("---")
+        show_fundamental_analysis(info)
 
-    with st.expander("📚 Crashkurs: Was bedeuten diese Fundamentaldaten? (Nachschlagewerk)"):
-        st.markdown("""
-        * **Beta (Marktsensitivität):** Misst die Schwankung der Aktie im Vergleich zum Gesamtmarkt.
-          * *Beta = 1:* Läuft wie der Markt.
-          * *Beta > 1:* Schwankt stärker als der Markt (höheres Risiko/Chance).
-          * *Beta < 1:* Verhält sich defensiver.
-        * **EPS (Earnings Per Share / Gewinn pro Aktie):** Zeigt, wie viel Nettogewinn das Unternehmen je ausgegebener Aktie erwirtschaftet hat (*Trailing* = letztes Jahr, *Forward* = geschätzt für das kommende Jahr).
-        * **KGV (Kurs-Gewinn-Verhältnis / P/E):** Setzt den Aktienkurs ins Verhältnis zum Gewinn. Ein niedrigeres KGV bedeutet oft, dass die Aktie günstiger bewertet ist, muss aber im Branchenvergleich betrachtet werden (*Trailing* = historisch, *Forward* = basierend auf Zukunftsgewinnen).
-        * **KBV (Kurs-Buchwert-Verhältnis / Price-to-Book):** Vergleicht den Aktienkurs mit dem buchhalterischen Eigenkapital je Aktie. Werte unter 1 können auf eine Unterbewertung hindeuten.
-        * **Erwartetes Gewinnwachstum:** Prognostiziertes prozentuales Gewinnwachstum des Unternehmens für die kommenden Jahre.
-        * **Dividende & Dividendenrendite:** Der ausgeschüttete Gewinn pro Aktie im Verhältnis zum aktuellen Aktienkurs. Zeigt den passiven Cashflow, den du als Anleger erhältst.
-        * **Gewinnmarge:** Zeigt, wie viel Prozent vom Umsatz am Ende als echter Gewinn beim Unternehmen hängen bleiben (hohe Margen sprechen für starke Preismacht).
-        * **52-Wochen Hoch / Tief:** Die Höchst- und Tiefstkurse der letzten 12 Monate. Zeigt, wo sich die Aktie aktuell in ihrer Jahrespreisspanne befindet.
-        """)
+        with st.expander("📚 Crashkurs: Was bedeuten diese Fundamentaldaten? (Nachschlagewerk)"):
+            st.markdown("""
+            * **Beta (Marktsensitivität):** Misst die Schwankung der Aktie im Vergleich zum Gesamtmarkt.
+              * *Beta = 1:* Läuft wie der Markt.
+              * *Beta > 1:* Schwankt stärker als der Markt (höheres Risiko/Chance).
+              * *Beta < 1:* Verhält sich defensiver.
+            * **EPS (Earnings Per Share / Gewinn pro Aktie):** Zeigt, wie viel Nettogewinn das Unternehmen je ausgegebener Aktie erwirtschaftet hat (*Trailing* = letztes Jahr, *Forward* = geschätzt für das kommende Jahr).
+            * **KGV (Kurs-Gewinn-Verhältnis / P/E):** Setzt den Aktienkurs ins Verhältnis zum Gewinn. Ein niedrigeres KGV bedeutet oft, dass die Aktie günstiger bewertet ist, muss aber im Branchenvergleich betrachtet werden (*Trailing* = historisch, *Forward* = basierend auf Zukunftsgewinnen).
+            * **KBV (Kurs-Buchwert-Verhältnis / Price-to-Book):** Vergleicht den Aktienkurs mit dem buchhalterischen Eigenkapital je Aktie. Werte unter 1 können auf eine Unterbewertung hindeuten.
+            * **Erwartetes Gewinnwachstum:** Prognostiziertes prozentuales Gewinnwachstum des Unternehmens für die kommenden Jahre.
+            * **Dividende & Dividendenrendite:** Der ausgeschüttete Gewinn pro Aktie im Verhältnis zum aktuellen Aktienkurs. Zeigt den passiven Cashflow, den du als Anleger erhältst.
+            * **Gewinnmarge:** Zeigt, wie viel Prozent vom Umsatz am Ende als echter Gewinn beim Unternehmen hängen bleiben (hohe Margen sprechen für starke Preismacht).
+            * **52-Wochen Hoch / Tief:** Die Höchst- und Tiefstkurse der letzten 12 Monate. Zeigt, wo sich die Aktie aktuell in ihrer Jahrespreisspanne befindet.
+            """)

@@ -29,6 +29,7 @@ Chartanalyse-Modul: Automatisiert die Auswertung von Kursdaten und übersetzt te
 - **Kategorien & Persistence:** Dynamische Dashboard-Erstellung und Verwaltung via `config.json`.
 - **Interaktive Charts:** Plotly-Visualisierungen (Linie, Fläche, Candlestick) mit Intraday-Tagesverlauf.
 - **Chartanalyse:** Übersetzt rohe Kursdaten automatisiert in klare Aussagen über Trendrichtung, Marktstärke und kritische Preiszonen.
+- **Vergleich & Rangliste:** Eigener Tab mit auf 100 normierter Wertentwicklung (wahlweise logarithmisch), Top-/Flop-Filter nach Rendite und Rangliste mit Rendite, Volatilität, maximalem Drawdown und Abstand zum MSCI World (EUNL.DE).
 
 ## 🛠️ Installation & Start
 
@@ -49,6 +50,11 @@ Chartanalyse-Modul: Automatisiert die Auswertung von Kursdaten und übersetzt te
 4. Dashboard starten:
    ```
    streamlit run app.py
+   ```
+
+5. Tests ausführen (optional):
+   ```
+   python3 -m unittest discover -s tests
    ```
 
    Mehr Informationen finden Sie in unserer [Dokumentation](docs/Doku.md).

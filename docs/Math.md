@@ -157,3 +157,59 @@ Die Berechnung der einzelnen Scores wird separat dokumentiert:
 
 Die Scores dienen der strukturierten Bewertung und stellen keine garantierte Prognose zukünftiger Kursentwicklungen dar.
 
+---
+
+## 8. Normierte Wertentwicklung
+
+Für den Vergleich im Tab *Vergleich & Rangliste* wird jede Kursreihe auf den Startwert 100 normiert:
+
+$$
+I_t=\frac{P_t}{P_0}\times100
+$$
+
+Dabei gilt:
+
+- $P_t$: Schlusskurs zum Zeitpunkt $t$
+- $P_0$: erster Schlusskurs im Zeitraum
+
+Auf einer logarithmischen Achse wird $\log(I_t)$ abgetragen. Gleiche prozentuale Veränderungen erscheinen dadurch gleich groß.
+
+---
+
+## 9. Annualisierte Volatilität
+
+Aus den einfachen Renditen je Kursbalken $r_t=\frac{P_t}{P_{t-1}}-1$ wird die Standardabweichung $\sigma$ berechnet und auf ein Jahr hochgerechnet:
+
+$$
+\sigma_{p.a.}=\sigma\times\sqrt{252\times b}\times100
+$$
+
+Dabei gilt:
+
+- $252$: angenommene Handelstage pro Jahr
+- $b$: durchschnittliche Anzahl Kursbalken je Handelstag (1 bei Tagesdaten, mehr bei Stunden- oder 5-Minuten-Daten)
+
+Bei sehr kurzen Zeiträumen (1 Tag, 1 Woche) ist die hochgerechnete Volatilität nur eingeschränkt aussagekräftig.
+
+---
+
+## 10. Maximaler Drawdown
+
+Der maximale Drawdown ist der größte prozentuale Rückgang von einem bisherigen Höchststand:
+
+$$
+\text{MDD}=\min_t\left(\frac{P_t}{\max_{s\le t}P_s}-1\right)\times100
+$$
+
+Der Wert ist 0 oder negativ. −40 % bedeutet, dass die Aktie im Zeitraum zwischenzeitlich 40 % unter ihrem bis dahin höchsten Kurs lag.
+
+---
+
+## 11. Abstand zum MSCI World
+
+$$
+\Delta=R_{Aktie}-R_{MSCI\,World}
+$$
+
+$R$ ist jeweils die prozentuale Kursveränderung im gewählten Zeitraum (siehe Abschnitt 5). Der Abstand wird in Prozentpunkten (pp) angegeben. Positive Werte bedeuten, dass die Aktie besser gelaufen ist als der MSCI World.
+

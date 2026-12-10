@@ -160,3 +160,34 @@ Der Trading-Score startet bei **50 Punkten**. Er bewertet das Momentum im ausgew
 | 52-Wochen-Hoch | Mehr als 30 % unter dem Hoch | −10 |
 
 Alle übrigen Werte bringen für das jeweilige Kriterium 0 Zusatzpunkte. Bei weniger als sechs gültigen Schlusskursen gibt die Funktion 50 Punkte zurück. Hohe Volatilität bringt auch dann Pluspunkte, wenn die Schwankungen überwiegend durch fallende Kurse entstanden sind.
+
+## 🏁 3. Vergleich & Rangliste
+
+Der Tab **Vergleich & Rangliste** stellt alle Aktien des aktiven Dashboards im gewählten Zeitfenster nebeneinander. Alle Kurse sind in EUR umgerechnet.
+
+### 3.1 Normierte Wertentwicklung
+
+Jede Kursreihe wird auf den Startwert **100** normiert. Ein Wert von 120 bedeutet also +20 % seit Beginn des Zeitraums, 80 bedeutet −20 %. So lassen sich Aktien mit sehr unterschiedlichen Kursen in einem Chart vergleichen.
+
+Mit dem Schalter **Logarithmische Skala** wird die y-Achse logarithmisch dargestellt. Gleiche Abstände entsprechen dann gleichen prozentualen Veränderungen: Der Schritt von 100 auf 110 ist genauso groß wie der von 200 auf 220. Dadurch bleiben auch kleinere Kursbewegungen sichtbar, wenn eine einzelne Aktie stark gestiegen ist. Der MSCI World kann als gestrichelte Linie eingeblendet werden.
+
+### 3.2 Top-/Flop-Filter
+
+| Auswahl | Wirkung |
+| --- | --- |
+| Alle | Alle Aktien, sortiert nach Rendite (beste zuerst) |
+| Top | Die N Aktien mit der höchsten Rendite im Zeitraum |
+| Flop | Die N Aktien mit der niedrigsten Rendite im Zeitraum (schlechteste zuerst) |
+
+Die Anzahl N ist einstellbar (Standard: 5). Der Filter wirkt auf den Chart und die Rangliste.
+
+### 3.3 Kennzahlen der Rangliste
+
+| Spalte | Bedeutung |
+| --- | --- |
+| Rendite % | Veränderung vom ersten zum letzten Schlusskurs im Zeitraum |
+| Volatilität % p.a. | Annualisierte Standardabweichung der Renditen je Kursbalken |
+| Max. Drawdown % | Größter Rückgang von einem bisherigen Höchststand bis zu einem späteren Tief im Zeitraum |
+| Abstand MSCI World (pp) | Rendite der Aktie minus Rendite des MSCI World im selben Zeitraum, in Prozentpunkten |
+
+Als Stellvertreter für den MSCI World dient der **iShares Core MSCI World UCITS ETF (EUNL.DE)**, der an der Xetra in EUR notiert. Dividenden sind in keiner Kennzahl enthalten. Die Formeln stehen in den [Grundlagen](Math.md#8-normierte-wertentwicklung).
