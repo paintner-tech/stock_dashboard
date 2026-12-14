@@ -12,7 +12,7 @@ import yfinance as yf
 
 import depot_db as db
 from depot_db import DIVIDENDE, KAUF, VERKAUF, BuchungsFehler
-from ticker_search import ist_wkn, wkn_zu_isin
+from ticker_search import ist_wkn, kennungen_aus_suchbegriff, wkn_zu_isin
 
 ETF_TYPES = ("ETF", "MUTUALFUND")
 
@@ -251,7 +251,9 @@ def _suche_ausfuehren(query):
 
 
 def _wertpapier_suche(prefix):
-    """Sucht ein neues Wertpapier. Rückgabe: (ticker, name, typ) oder None.
+    """Sucht ein neues Wertpapier. Rückgabe: (ticker, name, typ, isin, wkn) oder None.
+
+    ISIN und WKN sind nur bekannt, wenn danach gesucht wurde (sonst None).
 
     Die Suche läuft in einem Formular (Knopf oder Enter) und die Treffer werden
     im Session State gehalten. So bleibt die Trefferliste stehen, während man
@@ -268,11 +270,13 @@ def _wertpapier_suche(prefix):
             st.session_state[ergebnis_key] = ([], "Bitte einen Suchbegriff eingeben.")
         else:
             try:
-                st.session_state[ergebnis_key] = _suche_ausfuehren(query)
+                st.session_state[ergebnis_key] = (*_suche_ausfuehren(query),
+                                                  *kennungen_aus_suchbegriff(query))
             except Exception as exc:
                 st.session_state[ergebnis_key] = ([], f"Fehler bei der Suche: {exc}")
 
-    treffer, hinweis = st.session_state.get(ergebnis_key, ([], None))
+    treffer, hinweis, isin, wkn = (st.session_state.get(ergebnis_key, ()) + (None,) * 4)[:4]
+    treffer = treffer or []
     if hinweis:
         (st.caption if treffer else st.warning)(hinweis)
     if not treffer:
@@ -284,7 +288,17 @@ def _wertpapier_suche(prefix):
     }
     q = labels[st.selectbox("Suchergebnisse:", list(labels), key=f"{prefix}_treffer")]
     typ = "ETF" if str(q.get("quoteType", "")).upper() in ETF_TYPES else "Aktie"
-    return q["symbol"], q.get("longname") or q.get("shortname") or q["symbol"], typ
+    return q["symbol"], q.get("longname") or q.get("shortname") or q["symbol"], typ, isin, wkn
+
+
+def _wertpapier_label(w):
+    """Anzeigetext eines Wertpapiers: Name (Ticker) · ISIN … · WKN …"""
+    teile = [f"{w['name']} ({w['ticker']})"]
+    if w.get("isin"):
+        teile.append(f"ISIN {w['isin']}")
+    if w.get("wkn"):
+        teile.append(f"WKN {w['wkn']}")
+    return " · ".join(teile)
 
 
 def _tab_erfassen(conn):
@@ -306,9 +320,13 @@ def _tab_erfassen(conn):
             st.info("Es gibt noch keine Wertpapiere mit Bestand. Erfasse zuerst einen Kauf."
                     if art == VERKAUF else "Es gibt noch keine Wertpapiere. Erfasse zuerst einen Kauf.")
             return
-    namen = {w["id"]: f"{w['name']} ({w['ticker']})" for w in papiere}
-    auswahl = st.selectbox("Wertpapier", optionen, format_func=lambda o: namen.get(o, o),
-                           key=f"{prefix}_wp")
+    namen = {w["id"]: _wertpapier_label(w) for w in papiere}
+    hilfe = ("Liste der schon erfassten Wertpapiere. Tippen filtert die Liste (Name, Ticker, "
+             "ISIN oder WKN). Ein neues Wertpapier über „🔎 Neues Wertpapier suchen“ "
+             "und das Suchfeld darunter finden.")
+    auswahl = st.selectbox("Wertpapier aus dem Depot oder neu suchen" if art == KAUF
+                           else "Wertpapier aus dem Depot", optionen,
+                           format_func=lambda o: namen.get(o, o), key=f"{prefix}_wp", help=hilfe)
 
     neu = None
     if auswahl == wahl_neu:
@@ -324,7 +342,7 @@ def _tab_erfassen(conn):
         try:
             wp_id = auswahl
             if neu is not None:
-                wp_id = db.wertpapier_anlegen(conn, neu[0], neu[1], neu[2])
+                wp_id = db.wertpapier_anlegen(conn, neu[0], neu[1], neu[2], isin=neu[3], wkn=neu[4])
             db.buchung_anlegen(conn, wp_id, art, **werte)
         except BuchungsFehler as exc:
             st.error(str(exc))

@@ -216,6 +216,8 @@ Kann der Wechselkurs nicht geladen werden, bleiben die Kurse in Originalwährung
 
 In der Ansicht **Mein Depot** wird jede Buchung einzeln erfasst. Bestände und Kennzahlen werden immer aus den Buchungen berechnet. Alle Beträge sind in Euro, so wie sie auf der Abrechnung stehen.
 
+**Wertpapier wählen:** Das Feld „Wertpapier aus dem Depot oder neu suchen“ listet die schon erfassten Wertpapiere; Tippen filtert die Liste. Ein neues Wertpapier sucht man über „🔎 Neues Wertpapier suchen“ und das Suchfeld darunter (Name, Ticker, ISIN oder WKN). Wurde beim ersten Kauf nach ISIN oder WKN gesucht, werden beide gespeichert und in der Liste angezeigt; bei deutschen Wertpapieren ergibt sich die eine aus der anderen (ISIN = DE000 + WKN + Prüfziffer). Danach findet man das Wertpapier in der Liste auch über ISIN oder WKN.
+
 ### 5.1 Buchungsarten
 
 | Art | Kurswert / Brutto | Gebühren | Steuern | Quellensteuer | Wirkung |
