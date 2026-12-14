@@ -89,6 +89,43 @@ streamlit run app.py
 
 Danach läuft das Dashboard unter http://localhost:8501.
 
+### Optional: Depot-Datenbank ansehen
+
+Das Dashboard braucht dafür nichts zusätzlich, das Python-Modul `sqlite3` ist in Python eingebaut. Deshalb steht es auch **nicht** in der `requirements.txt` (`pip install sqlite3` würde fehlschlagen). Um selbst in `config/depot.db` zu schauen, gibt es das Kommandozeilen-Programm `sqlite3` als Systempaket:
+
+```bash
+sudo apt install sqlite3
+```
+
+Datenbank **nur lesend** öffnen, damit nichts versehentlich geändert wird:
+
+```bash
+sqlite3 -readonly -header -column config/depot.db
+```
+
+Nützliche Befehle darin:
+
+```sql
+.tables
+.schema buchungen
+SELECT * FROM wertpapiere;
+SELECT b.datum, b.art, w.name, b.stueck, b.betrag, b.gebuehren, b.steuern
+  FROM buchungen b JOIN wertpapiere w ON w.id = b.wertpapier_id
+  ORDER BY b.datum;
+PRAGMA user_version;   -- Version des Datenbankschemas
+.quit
+```
+
+Buchungen als CSV exportieren, z. B. für Excel:
+
+```bash
+sqlite3 -readonly -header -csv config/depot.db "SELECT * FROM buchungen" > buchungen.csv
+```
+
+Mit grafischer Oberfläche geht es mit dem **DB Browser for SQLite** (`sudo apt install sqlitebrowser`, für Windows/Mac unter sqlitebrowser.org).
+
+Buchungen bitte nur im Dashboard ändern: Nur dort wird geprüft, ob z. B. ein Verkauf mehr Stücke hätte als vorhanden.
+
 Tests ausführen:
 
 ```bash
