@@ -352,7 +352,13 @@ def _tab_overview(rows, total, values, mode, group_share):
     st.plotly_chart(fig, use_container_width=True)
 
 
-def _tab_chart(rows, prices, values, bench, late, mode):
+def _benchmark_short(benchmark):
+    """Kurzname des Benchmarks für Legenden, z. B. "MSCI World"."""
+    label = next((k for k, v in BENCHMARKS.items() if v == benchmark), "Benchmark")
+    return label.split(" (")[0] if benchmark else "Benchmark"
+
+
+def _tab_chart(rows, prices, values, bench, late, mode, bench_name="Benchmark"):
     if values is None or len(values) < 2:
         st.warning("Für den Gesamtchart liegen zu wenige Kursdaten vor.")
         return
@@ -366,11 +372,22 @@ def _tab_chart(rows, prices, values, bench, late, mode):
     view = st.radio("Ansicht", views, horizontal=True, key="pf_chart_view")
 
     fig = go.Figure()
+    bench_eur = None
     if view.startswith("💶"):
         fig.add_trace(go.Scatter(x=values.index, y=values, mode="lines", fill="tozeroy",
                                  name="Depotwert", line=dict(width=2, color="#1f77b4"),
-                                 hovertemplate="%{x|%d.%m.%Y}<br>%{y:,.2f} €<extra></extra>"))
+                                 hovertemplate="%{x|%d.%m.%Y}<br>%{y:,.2f} €<extra>Depotwert</extra>"))
         lo, hi = values.min(), values.max()
+        if bench is not None and len(bench) >= 2:
+            if st.checkbox(f"{bench_name} einblenden (auf den Depotwert am Start normiert)", value=True,
+                           key="pf_chart_bench_eur"):
+                bench_eur = pa.scale_to_reference(bench, values)
+            if bench_eur is not None:
+                fig.add_trace(go.Scatter(x=bench_eur.index, y=bench_eur, mode="lines", name=bench_name,
+                                         line=dict(width=2, color="#ff7f0e"),
+                                         hovertemplate="%{x|%d.%m.%Y}<br>%{y:,.2f} €<extra>" +
+                                         bench_name + "</extra>"))
+                lo, hi = min(lo, bench_eur.min()), max(hi, bench_eur.max())
         pad = (hi - lo) * 0.1 or hi * 0.05
         fig.update_yaxes(range=[lo - pad, hi + pad], title="EUR")
     elif view.startswith("📊"):
@@ -406,6 +423,12 @@ def _tab_chart(rows, prices, values, bench, late, mode):
     fig.update_layout(height=480, margin=dict(l=20, r=20, t=30, b=20), hovermode="x unified",
                       legend=dict(orientation="h", y=-0.15))
     st.plotly_chart(fig, use_container_width=True)
+    if bench_eur is not None:
+        diff = values.iloc[-1] - bench_eur.iloc[-1]
+        st.caption(f"**{bench_name}** startet mit dem Depotwert vom {bench_eur.index[0]:%d.%m.%Y} "
+                   f"({_fmt_eur(bench_eur.iloc[0])}) und zeigt, was daraus im {bench_name} geworden wäre: "
+                   f"heute {_fmt_eur(bench_eur.iloc[-1])}. Dein Depot liegt mit {_fmt_eur(values.iloc[-1])} "
+                   f"{'darüber' if diff >= 0 else 'darunter'} ({'+' if diff >= 0 else '−'}{_fmt_eur(abs(diff))}).")
     st.caption("Der Verlauf rechnet mit deinen **heutigen** Stückzahlen: So hätte sich das jetzige Depot "
                "im Zeitraum entwickelt. Käufe/Verkäufe in der Vergangenheit sind nicht berücksichtigt. "
                "Kurse sind dividendenbereinigt und tagesgenau in EUR umgerechnet.")
@@ -465,7 +488,7 @@ def _tab_compare(rows, prices, bench, benchmark, total):
             data[r["ticker"]] = (prices[r["ticker"]], " ".join(str(r["name"]).split()))
     weights = {r["ticker"]: r["value"] / total * 100 for r in rows if total}
     label = next((k for k, v in BENCHMARKS.items() if v == benchmark), "Benchmark")
-    short = label.split(" (")[0] if benchmark else "Benchmark"
+    short = _benchmark_short(benchmark)
     render_comparison(data, bench, short, label, key_prefix="pf_cmp",
                       weights=weights, item_label="Position")
     st.caption("Der Anteil bezieht sich auf den heutigen Depotwert der gewählten Gruppe. "
@@ -813,7 +836,7 @@ def show_portfolio_dashboard(load_stock_data, config=None):
     with tabs[0]:
         _tab_overview(rows, total, values, mode, group_share)
     with tabs[1]:
-        _tab_chart(rows, prices, values, bench, late, mode)
+        _tab_chart(rows, prices, values, bench, late, mode, _benchmark_short(benchmark))
     with tabs[2]:
         _tab_compare(rows, prices, bench, benchmark, total)
     with tabs[3]:

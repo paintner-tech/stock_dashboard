@@ -63,7 +63,10 @@ class TestSchema(DepotTestCase):
         conn.close()
         conn = db.connect(alt)
         self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], db.SCHEMA_VERSION)
-        self.assertEqual(len(db.wertpapiere(conn)), 1)
+        papiere = db.wertpapiere(conn)
+        self.assertEqual(len(papiere), 1)
+        self.assertIn("wkn", papiere[0])   # Version 2: neue Spalte, alte Zeile bleibt
+        self.assertIsNone(papiere[0]["wkn"])
         conn.close()
 
     def test_neuere_version_wird_abgelehnt(self):
@@ -73,6 +76,21 @@ class TestSchema(DepotTestCase):
 
 
 class TestWertpapiere(DepotTestCase):
+    def test_isin_und_wkn_speichern(self):
+        wp = db.wertpapier_anlegen(self.conn, "2gb.de", "2G Energy", "ETF",
+                                   isin="de000a0hl8n9", wkn="a0hl8n")
+        w = next(w for w in db.wertpapiere(self.conn) if w["id"] == wp)
+        self.assertEqual((w["ticker"], w["isin"], w["wkn"]), ("2GB.DE", "DE000A0HL8N9", "A0HL8N"))
+
+    def test_isin_wkn_werden_ergaenzt_nicht_ueberschrieben(self):
+        wp = db.wertpapier_anlegen(self.conn, "SAP.DE", "SAP")
+        self.assertEqual(db.wertpapier_anlegen(self.conn, "SAP.DE", "SAP", isin="DE0007164600",
+                                               wkn="716460"), wp)
+        self.assertEqual(db.wertpapier_anlegen(self.conn, "SAP.DE", "SAP", isin="XX0000000000",
+                                               wkn=""), wp)
+        w = next(w for w in db.wertpapiere(self.conn) if w["id"] == wp)
+        self.assertEqual((w["isin"], w["wkn"]), ("DE0007164600", "716460"))
+
     def test_ticker_und_name_normalisiert(self):
         wp = db.wertpapiere(self.conn)[0]
         self.assertEqual(wp["ticker"], "NVDA")

@@ -10,7 +10,8 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from ticker_search import isin_pruefziffer, ist_isin, ist_wkn, wkn_zu_isin  # noqa: E402
+from ticker_search import (isin_pruefziffer, ist_isin, ist_wkn, kennungen_aus_suchbegriff,  # noqa: E402
+                           wkn_zu_isin)
 
 
 class TestWknIsin(unittest.TestCase):
@@ -36,6 +37,22 @@ class TestWknIsin(unittest.TestCase):
         self.assertFalse(ist_wkn("GOOGLE"))  # nur Buchstaben: eher Ticker
         self.assertFalse(ist_wkn("NVDA"))
         self.assertFalse(ist_wkn("DE000A0HL8N9"))
+
+
+class TestKennungenAusSuchbegriff(unittest.TestCase):
+    def test_wkn(self):
+        self.assertEqual(kennungen_aus_suchbegriff(" a0hl8n "), ("DE000A0HL8N9", "A0HL8N"))
+
+    def test_deutsche_isin(self):
+        self.assertEqual(kennungen_aus_suchbegriff("DE000A0HL8N9"), ("DE000A0HL8N9", "A0HL8N"))
+
+    def test_auslaendische_isin(self):
+        self.assertEqual(kennungen_aus_suchbegriff("IE00B4L5Y983"), ("IE00B4L5Y983", None))
+
+    def test_name_oder_ticker(self):
+        self.assertEqual(kennungen_aus_suchbegriff("Apple"), (None, None))
+        self.assertEqual(kennungen_aus_suchbegriff("AAPL"), (None, None))
+        self.assertEqual(kennungen_aus_suchbegriff("DE000A0HL8N0"), (None, None))  # falsche Prüfziffer
 
 
 if __name__ == "__main__":

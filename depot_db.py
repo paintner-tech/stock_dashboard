@@ -69,6 +69,10 @@ MIGRATIONEN = [
     );
     CREATE INDEX idx_buchungen_wertpapier ON buchungen(wertpapier_id, datum);
     """,
+    # Version 2: WKN zum Wertpapier
+    """
+    ALTER TABLE wertpapiere ADD COLUMN wkn TEXT;
+    """,
 ]
 
 SCHEMA_VERSION = len(MIGRATIONEN)
@@ -115,18 +119,27 @@ def _datum_text(value):
 # Wertpapiere
 # ---------------------------------------------------------------------------
 
-def wertpapier_anlegen(conn, ticker, name, typ="Aktie", isin=None):
-    """Legt ein Wertpapier an oder gibt die id des vorhandenen zurück."""
+def wertpapier_anlegen(conn, ticker, name, typ="Aktie", isin=None, wkn=None):
+    """Legt ein Wertpapier an oder gibt die id des vorhandenen zurück.
+
+    Fehlen beim vorhandenen Wertpapier ISIN oder WKN, werden sie ergänzt.
+    """
     ticker = str(ticker).strip().upper()
     if not ticker:
         raise BuchungsFehler("Ticker fehlt.")
+    isin = str(isin or "").strip().upper() or None
+    wkn = str(wkn or "").strip().upper() or None
     row = conn.execute("SELECT id FROM wertpapiere WHERE ticker = ?", (ticker,)).fetchone()
     if row:
+        if isin or wkn:
+            with conn:
+                conn.execute("UPDATE wertpapiere SET isin = COALESCE(isin, ?), wkn = COALESCE(wkn, ?) "
+                             "WHERE id = ?", (isin, wkn, row["id"]))
         return row["id"]
     with conn:
         cur = conn.execute(
-            "INSERT INTO wertpapiere (ticker, name, typ, isin, angelegt) VALUES (?, ?, ?, ?, ?)",
-            (ticker, " ".join(str(name or ticker).split()), typ, isin, _jetzt()))
+            "INSERT INTO wertpapiere (ticker, name, typ, isin, wkn, angelegt) VALUES (?, ?, ?, ?, ?, ?)",
+            (ticker, " ".join(str(name or ticker).split()), typ, isin, wkn, _jetzt()))
     return cur.lastrowid
 
 

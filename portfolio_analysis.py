@@ -294,6 +294,24 @@ def normalize_pct(frame_or_series):
     return (frame_or_series / first - 1) * 100
 
 
+def scale_to_reference(series, reference):
+    """Skaliert series so, dass sie am eigenen Starttag den Wert von reference hat.
+
+    Damit läuft z. B. ein Benchmark im Depotwert-Chart in EUR mit: „So hätte sich
+    der Depotwert vom Start an entwickelt, wäre er im Benchmark angelegt gewesen.“
+    Maßgeblich ist der Wert von reference am Starttag von series (oder der letzte
+    davor, sonst der erste). Rückgabe None, wenn eine Reihe leer ist.
+    """
+    series = series.dropna() if series is not None else None
+    reference = reference.dropna() if reference is not None else None
+    if series is None or reference is None or series.empty or reference.empty or series.iloc[0] == 0:
+        return None
+    ref_start = reference.asof(series.index[0])
+    if pd.isna(ref_start):
+        ref_start = reference.iloc[0]
+    return series / series.iloc[0] * ref_start
+
+
 # ---------------------------------------------------------------------------
 # Kennzahlen eines Kursverlaufs
 # ---------------------------------------------------------------------------

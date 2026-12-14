@@ -90,3 +90,19 @@ def wkn_zu_isin(wkn):
     """Deutsche ISIN zu einer WKN: DE000 + WKN + Prüfziffer."""
     basis = "DE000" + wkn.strip().upper()
     return basis + isin_pruefziffer(basis)
+
+
+def kennungen_aus_suchbegriff(text):
+    """ISIN und WKN, die sich aus einem Suchbegriff ableiten lassen. Rückgabe: (isin, wkn).
+
+    - WKN: die WKN und die daraus berechnete deutsche ISIN
+    - ISIN: die ISIN; bei deutschen ISIN (DE000 + WKN) auch die WKN
+    - sonst (Name, Ticker): (None, None)
+    """
+    text = (text or "").strip().upper()
+    if ist_isin(text):
+        wkn = text[5:11] if text.startswith("DE000") else None
+        return text, wkn
+    if ist_wkn(text):
+        return wkn_zu_isin(text), text
+    return None, None

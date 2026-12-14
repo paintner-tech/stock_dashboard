@@ -40,11 +40,11 @@ Hier trage ich meine Aktien und ETFs mit Stückzahl ein. Jede Position ist auße
 Die Auswertung ist in sechs Tabs aufgeteilt:
 
 - **Übersicht:** Depotwert, Anteil jeder Position, Entwicklung im gewählten Zeitraum.
-- **Depot-Chart:** Verlauf des Depotwerts, alle Positionen im Vergleich oder das Depot gegen einen Index (MSCI World, S&P 500, DAX …) und Core gegen Nicht-Core. Darunter stehen Rendite, Volatilität, maximaler Rückgang und Beta.
+- **Depot-Chart:** Verlauf des Depotwerts in EUR (wahlweise mit dem Benchmark, normiert auf den Depotwert am Start), alle Positionen im Vergleich oder das Depot gegen einen Index (MSCI World, S&P 500, DAX …) und Core gegen Nicht-Core. Darunter stehen Rendite, Volatilität, maximaler Rückgang und Beta.
 - **Vergleich & Rangliste:** wie in den Watchlists, für die eigenen Positionen und mit ihrem Anteil am Depot. Verglichen wird mit dem gewählten Benchmark.
 - **Einzelanalyse:** jede Position einzeln, mit denselben Scores und Charts wie in den Watchlists. Bei ETFs werden stattdessen Sektoren und die größten Positionen gezeigt.
 - **Scores & Empfehlungen:** Buy-&-Hold- und Buffett-Score für das ganze Depot, gewichtet nach Positionswert. Man sieht, welche Aktien den Schnitt drücken und bei welchen Kennzahlen das Depot schwach ist. Außerdem lässt sich durchrechnen, wie sich die Scores ändern würden, wenn man eine Aktie aus den Watchlists dazukauft.
-- **Diversifikation:** Verteilung auf Sektoren, Regionen und Währungen, Konzentration auf einzelne Werte und Korrelation der Positionen, jeweils mit Hinweisen, wo das Depot einseitig ist.
+- **Diversifikation:** Verteilung auf Sektoren, Regionen und Währungen, Konzentration auf einzelne Werte und Korrelation der Positionen, jeweils mit Hinweisen, wo das Depot einseitig ist. Die Korrelationsmatrix ist in [docs/Doku.md](docs/Doku.md) (Abschnitt 6.2) erklärt.
 
 Ein paar Einschränkungen:
 
@@ -59,7 +59,7 @@ Ein paar Einschränkungen:
 Das echte Depot mit Buchungen: **Kauf**, **Verkauf** und **Dividende**, jeweils mit Datum, Gebühren und Steuern, bei Dividenden zusätzlich mit Quellensteuer. Alle Beträge werden in Euro eingetragen, so wie sie auf der Abrechnung des Brokers stehen.
 
 - **Bestand:** Stückzahl, Einstand nach FIFO, aktueller Kurswert, Kursgewinn, realisierte Gewinne und erhaltene Dividenden je Position und für das ganze Depot.
-- **Buchung erfassen:** Wertpapier per Name, Ticker, ISIN oder WKN suchen und die Werte von der Abrechnung übernehmen. Deutsche WKN werden automatisch in die ISIN umgerechnet; ausländische Wertpapiere (z. B. irische ETFs) findet man über ISIN oder Namen. Ein Verkauf von mehr Stücken als vorhanden wird abgelehnt.
+- **Buchung erfassen:** Im Feld „Wertpapier aus dem Depot oder neu suchen“ ein schon erfasstes Wertpapier wählen oder über „🔎 Neues Wertpapier suchen“ per Name, Ticker, ISIN oder WKN suchen und die Werte von der Abrechnung übernehmen. Deutsche WKN werden automatisch in die ISIN umgerechnet; ausländische Wertpapiere (z. B. irische ETFs) findet man über ISIN oder Namen. Wurde nach ISIN/WKN gesucht, werden sie gespeichert und in der Auswahlliste angezeigt. Ein Verkauf von mehr Stücken als vorhanden wird abgelehnt.
 - **Buchungen:** alle Buchungen mit Filter, zum Ändern oder Löschen.
 
 Verkaufte Wertpapiere bleiben mit ihren Dividenden und Gewinnen erhalten. Unterschied zu „Mein Portfolio“: Dort pflegt man nur die heutige Stückzahl, hier jede einzelne Buchung.
