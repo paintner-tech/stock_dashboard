@@ -1,5 +1,7 @@
-import urllib.request
 import json
+import re
+import urllib.parse
+import urllib.request
 
 def search_ticker_suggestions(query):
     """
@@ -40,3 +42,51 @@ def search_ticker_suggestions(query):
     except Exception as e:
         print(f"Fehler bei Tickersuche: {e}")
         return []
+
+
+# ---------------------------------------------------------------------------
+# WKN und ISIN
+# ---------------------------------------------------------------------------
+# Yahoo kennt keine WKN. Deutsche Wertpapiere haben aber eine ISIN der Form
+# DE000 + WKN + Pruefziffer, die sich ohne Internetabfrage berechnen laesst.
+# Auslaendische Wertpapiere (z. B. irische ETFs) haben eine WKN, deren ISIN
+# sich nicht ableiten laesst.
+
+_ISIN_RE = re.compile(r"^[A-Z]{2}[A-Z0-9]{9}[0-9]$")
+_WKN_RE = re.compile(r"^[A-Z0-9]{6}$")
+
+
+def isin_pruefziffer(isin_ohne_pruefziffer):
+    """Berechnet die Prüfziffer zu den ersten 11 Zeichen einer ISIN (Luhn-Verfahren)."""
+    ziffern = "".join(str(int(c, 36)) for c in isin_ohne_pruefziffer.upper())
+    summe = 0
+    for i, z in enumerate(reversed(ziffern)):
+        wert = int(z)
+        if i % 2 == 0:  # von rechts jede zweite Ziffer verdoppeln, beginnend mit der letzten
+            wert *= 2
+            if wert > 9:
+                wert -= 9
+        summe += wert
+    return str((10 - summe % 10) % 10)
+
+
+def ist_isin(text):
+    """True, wenn text eine formal gültige ISIN mit korrekter Prüfziffer ist."""
+    text = (text or "").strip().upper()
+    return bool(_ISIN_RE.match(text)) and isin_pruefziffer(text[:11]) == text[11]
+
+
+def ist_wkn(text):
+    """True, wenn text wie eine WKN aussieht: 6 Zeichen, Buchstaben/Ziffern, mindestens eine Ziffer.
+
+    Die Ziffer unterscheidet WKN von Tickern wie "GOOGLE"; reine Buchstaben-WKN
+    gibt es praktisch nicht.
+    """
+    text = (text or "").strip().upper()
+    return bool(_WKN_RE.match(text)) and any(c.isdigit() for c in text)
+
+
+def wkn_zu_isin(wkn):
+    """Deutsche ISIN zu einer WKN: DE000 + WKN + Prüfziffer."""
+    basis = "DE000" + wkn.strip().upper()
+    return basis + isin_pruefziffer(basis)
