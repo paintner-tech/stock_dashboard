@@ -212,3 +212,32 @@ Dadurch enthält die Rendite in EUR auch den **Währungseffekt**: Steigt eine US
 
 Kann der Wechselkurs nicht geladen werden, bleiben die Kurse in Originalwährung und werden auch so beschriftet.
 
+## 🏦 5. Mein Depot (Buchungen)
+
+In der Ansicht **Mein Depot** wird jede Buchung einzeln erfasst. Bestände und Kennzahlen werden immer aus den Buchungen berechnet. Alle Beträge sind in Euro, so wie sie auf der Abrechnung stehen.
+
+### 5.1 Buchungsarten
+
+| Art | Kurswert / Brutto | Gebühren | Steuern | Quellensteuer | Wirkung |
+| --- | --- | --- | --- | --- | --- |
+| Kauf | Stück × Kurs | Provision, Spesen | selten (z. B. Finanztransaktionssteuer) | – | Belastung = Kurswert + Gebühren + Steuern |
+| Verkauf | Stück × Kurs | Provision, Spesen | Abgeltungsteuer, Soli, Kirchensteuer | – | Gutschrift = Kurswert − Gebühren − Steuern |
+| Dividende | Bruttodividende | ggf. Spesen | Abgeltungsteuer, Soli, Kirchensteuer | im Ausland einbehalten | Netto = Brutto − Quellensteuer − Steuern − Gebühren |
+
+Ein Verkauf ist nur möglich, wenn zu seinem Datum genug Stücke im Bestand sind. Das gilt auch beim Ändern und Löschen: Ein Kauf, den ein späterer Verkauf braucht, lässt sich nicht löschen. Am selben Tag werden Käufe vor Verkäufen verrechnet.
+
+### 5.2 Einstand und Gewinne (FIFO)
+
+- **Einstand** eines Kaufs = Kurswert + Gebühren + Steuern (Anschaffungsnebenkosten).
+- Bei einem Verkauf werden die **zuerst gekauften Stücke zuerst** verkauft (FIFO), so wie auch das Finanzamt rechnet. Der Einstand der verkauften Stücke wird anteilig aus diesen Käufen genommen.
+- **Realisierter Gewinn** = Kurswert des Verkaufs − Verkaufsgebühren − Einstand der verkauften Stücke. Er ist **vor Steuern** angegeben, die Steuern werden getrennt summiert.
+- **Kursgewinn offen** = aktueller Kurswert − Einstand der noch gehaltenen Stücke.
+
+Beispiel: Kauf 10 Stück für 1.000 € und 10 Stück für 2.000 €, dann Verkauf von 15 Stück für 3.000 € mit 10 € Gebühren. Verkauft werden 10 Stück aus dem ersten Kauf (1.000 €) und 5 aus dem zweiten (1.000 €). Realisierter Gewinn: 3.000 € − 10 € − 2.000 € = 990 €. Im Bestand bleiben 5 Stück mit 1.000 € Einstand.
+
+### 5.3 Speicherung
+
+Die Daten liegen in der SQLite-Datenbank `config/depot.db` (nur lokal, nicht in Git). Wertpapiere bleiben erhalten, auch wenn alle Stücke verkauft sind, damit ihre Dividenden und Gewinne erhalten bleiben. Ein Wertpapier lässt sich erst löschen, wenn es keine Buchungen mehr hat.
+
+Die Datenbank hat eine Versionsnummer. Kommen später neue Tabellen oder Felder dazu, wird sie beim nächsten Start automatisch erweitert, ohne dass vorhandene Buchungen verloren gehen.
+

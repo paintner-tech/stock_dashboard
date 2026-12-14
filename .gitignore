@@ -15,3 +15,5 @@ build/
 
 # Persönliche Depotbestände (nur lokal)
 config/portfolio.json
+config/depot.db
+config/depot.db-journal
