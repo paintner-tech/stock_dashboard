@@ -12,6 +12,7 @@ import yfinance as yf
 
 import depot_db as db
 from depot_db import DIVIDENDE, KAUF, VERKAUF, BuchungsFehler
+from ticker_search import ist_wkn, wkn_zu_isin
 
 ETF_TYPES = ("ETF", "MUTUALFUND")
 
@@ -224,23 +225,62 @@ def _buchungsfelder(art, prefix, vorgabe=None, bestand=None):
 # Tab: Buchung erfassen
 # ---------------------------------------------------------------------------
 
+def _yahoo_suche(query):
+    """Yahoo-Suche, liefert nur Treffer mit Symbol."""
+    return [q for q in (yf.Search(query).quotes or []) if q.get("symbol")]
+
+
+def _suche_ausfuehren(query):
+    """Sucht nach Name, Ticker, ISIN oder WKN. Rückgabe: (Treffer, Hinweistext)."""
+    query = query.strip()
+    if ist_wkn(query):
+        # Yahoo kennt keine WKN: zuerst über die daraus berechnete deutsche ISIN suchen
+        isin = wkn_zu_isin(query)
+        treffer = _yahoo_suche(isin)
+        if treffer:
+            return treffer, f"WKN {query.upper()} → ISIN {isin}: {len(treffer)} Treffer."
+        treffer = _yahoo_suche(query)
+        if treffer:
+            return treffer, f"Suche nach „{query}“: {len(treffer)} Treffer."
+        return [], (f"Keine Treffer für die WKN {query.upper()}. Ausländische Wertpapiere, z. B. "
+                    "irische ETFs, lassen sich nicht über die WKN finden. Bitte ISIN oder Namen eingeben.")
+    treffer = _yahoo_suche(query)
+    if treffer:
+        return treffer, f"Suche nach „{query}“: {len(treffer)} Treffer."
+    return [], f"Keine Treffer für „{query}“. Name, Ticker, ISIN oder WKN eingeben."
+
+
 def _wertpapier_suche(prefix):
-    """Sucht ein neues Wertpapier. Rückgabe: (ticker, name, typ) oder None."""
-    query = st.text_input("Aktie/ETF suchen (Name, Ticker, ISIN):", key=f"{prefix}_suche").strip()
-    if not query:
-        return None
-    try:
-        quotes = yf.Search(query).quotes
-    except Exception:
-        st.error("Fehler bei der Suche.")
-        return None
-    quotes = [q for q in quotes if q.get("symbol")]
-    if not quotes:
-        st.info("Keine Ergebnisse gefunden.")
+    """Sucht ein neues Wertpapier. Rückgabe: (ticker, name, typ) oder None.
+
+    Die Suche läuft in einem Formular (Knopf oder Enter) und die Treffer werden
+    im Session State gehalten. So bleibt die Trefferliste stehen, während man
+    die übrigen Felder ausfüllt.
+    """
+    ergebnis_key = f"{prefix}_suchergebnis"
+    with st.form(f"{prefix}_suchform", border=False):
+        c = st.columns([4, 1], vertical_alignment="bottom")
+        query = c[0].text_input("Aktie/ETF suchen (Name, Ticker, ISIN oder WKN):",
+                                key=f"{prefix}_suche")
+        gesucht = c[1].form_submit_button("🔎 Suchen", width="stretch")
+    if gesucht:
+        if not query.strip():
+            st.session_state[ergebnis_key] = ([], "Bitte einen Suchbegriff eingeben.")
+        else:
+            try:
+                st.session_state[ergebnis_key] = _suche_ausfuehren(query)
+            except Exception as exc:
+                st.session_state[ergebnis_key] = ([], f"Fehler bei der Suche: {exc}")
+
+    treffer, hinweis = st.session_state.get(ergebnis_key, ([], None))
+    if hinweis:
+        (st.caption if treffer else st.warning)(hinweis)
+    if not treffer:
         return None
     labels = {
-        f"{q.get('shortname') or q.get('longname') or q['symbol']} ({q['symbol']}) "
-        f"[{q.get('exchange', 'N/A')}] · {q.get('quoteType', '')}": q for q in quotes
+        f"{' '.join(str(q.get('shortname') or q.get('longname') or q['symbol']).split())} "
+        f"({q['symbol']}) [{q.get('exchDisp') or q.get('exchange', 'N/A')}] · {q.get('quoteType', '')}": q
+        for q in treffer
     }
     q = labels[st.selectbox("Suchergebnisse:", list(labels), key=f"{prefix}_treffer")]
     typ = "ETF" if str(q.get("quoteType", "")).upper() in ETF_TYPES else "Aktie"
