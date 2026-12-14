@@ -243,3 +243,51 @@ Die Daten liegen in der SQLite-Datenbank `config/depot.db` (nur lokal, nicht in 
 
 Die Datenbank hat eine Versionsnummer. Kommen später neue Tabellen oder Felder dazu, wird sie beim nächsten Start automatisch erweitert, ohne dass vorhandene Buchungen verloren gehen.
 
+
+## 💼 6. Mein Portfolio
+
+### 6.1 Depotwert in EUR mit Benchmark
+
+Im Tab **Depot-Chart & Analyse** zeigt die Ansicht „💶 Depotwert in EUR“ den Verlauf des Depots in Euro. Mit dem Häkchen „… einblenden“ läuft der in der Sidebar gewählte Benchmark (z. B. MSCI World) als zweite Linie mit.
+
+Damit beide Linien vergleichbar sind, wird der Benchmark auf den **Depotwert am Starttag** normiert:
+
+$$
+\text{Benchmark}_t^{\text{EUR}} = \text{Depotwert}_{\text{Start}} \cdot \frac{\text{Kurs Benchmark}_t}{\text{Kurs Benchmark}_{\text{Start}}}
+$$
+
+Die orange Linie zeigt also: **So viel wäre das Depot heute wert, wenn derselbe Betrag am Starttag im Benchmark angelegt worden wäre.** Liegt die blaue Fläche darüber, hat das Depot besser abgeschnitten. Unter dem Chart steht die Differenz in Euro.
+
+Der Vergleich gilt immer für die Auswahl oben bei „Auswertung für“: Bei **Core** oder **Nicht-Core** startet der Benchmark mit dem Wert dieser Gruppe. Wie bei der Depotlinie gilt: gerechnet wird mit den heutigen Stückzahlen, Käufe und Verkäufe in der Vergangenheit sind nicht berücksichtigt.
+
+### 6.2 Korrelationsmatrix
+
+Im Tab **Diversifikation** zeigt der Bereich „🔗 Korrelationsmatrix der Tagesrenditen“, wie ähnlich sich die Positionen bewegen.
+
+**Was wird gerechnet?** Für jede Position werden die täglichen Renditen in EUR im gewählten Zeitraum bestimmt (Kurs heute / Kurs gestern − 1). Für jedes Paar von Positionen wird daraus der Korrelationskoeffizient nach Pearson berechnet. Ein Paar braucht dafür mindestens 20 gemeinsame Handelstage.
+
+$$
+\rho_{A,B} = \frac{\operatorname{Kov}(r_A, r_B)}{\sigma_A \cdot \sigma_B}
+$$
+
+**Was zeigt die Matrix?** Jede Zelle ist ein Paar, Zeilen und Spalten sind die Positionen. Die Diagonale ist immer 1 (jede Position mit sich selbst), die Matrix ist spiegelbildlich.
+
+| Wert | Farbe | Bedeutung |
+| --- | --- | --- |
+| nahe +1 | dunkelrot | Die beiden bewegen sich fast immer gleich: steigt die eine, steigt meist auch die andere. |
+| um 0 | weiß | Die Tagesbewegungen hängen kaum zusammen. |
+| negativ | blau | Gegenläufig: fällt die eine, steigt eher die andere (bei Aktien selten). |
+
+**Was kann man daraus erkennen?**
+
+- **Klumpenrisiko:** Rote Blöcke zeigen Positionen, die sich gegenseitig kaum absichern, z. B. mehrere Tech- oder Halbleiterwerte. Fällt der Sektor, fallen alle zusammen.
+- **Doppelte Positionen:** Werte über etwa 0,9 deuten auf fast dasselbe Investment hin, z. B. zwei ETFs auf den gleichen Index oder ein ETF und seine größten Einzelwerte.
+- **Diversifikation:** Positionen mit niedriger Korrelation zum Rest glätten die Schwankungen des Depots. Das Depot schwankt dann weniger als der Durchschnitt seiner Positionen.
+- **Ø Korrelation:** Die Kennzahl darüber ist der Mittelwert aller Paare. Unter 0,4 gilt das Depot als gut gestreut, über 0,6 bewegen sich die Positionen sehr ähnlich. Daraus entstehen auch die Hinweise im Tab.
+
+**Grenzen:**
+
+- Korrelation sagt nichts über die **Höhe** der Rendite oder Schwankung: Zwei Aktien können stark korreliert sein, obwohl eine doppelt so stark schwankt.
+- Sie ändert sich mit der Zeit. In **Krisen steigen Korrelationen** meist stark an, die Streuung hilft dann weniger als die Matrix in ruhigen Zeiten zeigt. Ein längerer Zeitraum gibt ein stabileres Bild.
+- Weil in EUR gerechnet wird, steckt auch der **Währungseffekt** drin: Zwei US-Aktien wirken durch den gemeinsamen Dollarkurs etwas ähnlicher.
+- Börsen mit **unterschiedlichen Handelszeiten** (z. B. Frankfurt und New York) haben verschobene Schlusskurse. Die Korrelation zwischen ihnen wird dadurch eher unterschätzt.
