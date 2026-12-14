@@ -15,7 +15,7 @@ Ein kleines Aktien-Dashboard mit Python, Streamlit und yfinance. Ich nutze es, u
 
 ## Was es kann
 
-Oben in der Sidebar lässt sich zwischen zwei Ansichten wechseln.
+Oben in der Sidebar lässt sich zwischen drei Ansichten wechseln.
 
 ### Watchlist-Dashboards
 
@@ -54,6 +54,18 @@ Ein paar Einschränkungen:
 
 **Datenschutz:** Die Bestände liegen nur lokal in `config/portfolio.json`. Die Datei steht in der `.gitignore` und landet nicht auf GitHub.
 
+### Mein Depot
+
+Das echte Depot mit Buchungen: **Kauf**, **Verkauf** und **Dividende**, jeweils mit Datum, Gebühren und Steuern, bei Dividenden zusätzlich mit Quellensteuer. Alle Beträge werden in Euro eingetragen, so wie sie auf der Abrechnung des Brokers stehen.
+
+- **Bestand:** Stückzahl, Einstand nach FIFO, aktueller Kurswert, Kursgewinn, realisierte Gewinne und erhaltene Dividenden je Position und für das ganze Depot.
+- **Buchung erfassen:** Wertpapier per Name, Ticker oder ISIN suchen und die Werte von der Abrechnung übernehmen. Ein Verkauf von mehr Stücken als vorhanden wird abgelehnt.
+- **Buchungen:** alle Buchungen mit Filter, zum Ändern oder Löschen.
+
+Verkaufte Wertpapiere bleiben mit ihren Dividenden und Gewinnen erhalten. Unterschied zu „Mein Portfolio“: Dort pflegt man nur die heutige Stückzahl, hier jede einzelne Buchung.
+
+**Datenschutz und Sicherung:** Die Buchungen liegen nur lokal in der SQLite-Datenbank `config/depot.db`, die ebenfalls in der `.gitignore` steht. Zum Sichern genügt es, diese Datei zu kopieren, am besten regelmäßig (z. B. per Cronjob).
+
 ## Installation
 
 ```bash
@@ -90,6 +102,8 @@ python3 -m unittest discover -s tests
 | `app.py` | Einstieg, Watchlist-Dashboards |
 | `portfolio.py` | Oberfläche der Portfolio-Ansicht |
 | `portfolio_analysis.py` | Berechnungen fürs Portfolio |
+| `depot.py` | Oberfläche der Depot-Ansicht |
+| `depot_db.py` | Datenbank (SQLite) und Berechnungen fürs Depot |
 | `comparison.py` | Vergleich & Rangliste (Watchlist und Portfolio) |
 | `fx.py` | tagesgenaue Umrechnung in EUR für die Watchlists |
 | `tests/` | Unittests |

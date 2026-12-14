@@ -153,8 +153,8 @@ def load_stock_data(ticker, period):
     return hist, info
 
 
-# --- ANSICHT: WATCHLIST-DASHBOARDS ODER EIGENES PORTFOLIO ---
-VIEW_OPTIONS = ["📊 Watchlist-Dashboards", "💼 Mein Portfolio"]
+# --- ANSICHT: WATCHLIST-DASHBOARDS, PORTFOLIO ODER DEPOT ---
+VIEW_OPTIONS = ["📊 Watchlist-Dashboards", "💼 Mein Portfolio", "🏦 Mein Depot"]
 current_view = st.session_state.get("view", VIEW_OPTIONS[0])
 selected_view = st.sidebar.radio(
     "Ansicht:", VIEW_OPTIONS, index=VIEW_OPTIONS.index(current_view) if current_view in VIEW_OPTIONS else 0
@@ -165,6 +165,11 @@ st.sidebar.divider()
 if selected_view == VIEW_OPTIONS[1]:
     from portfolio import show_portfolio_dashboard
     show_portfolio_dashboard(load_stock_data, st.session_state.config)
+    st.stop()
+
+if selected_view == VIEW_OPTIONS[2]:
+    from depot import show_depot
+    show_depot(load_stock_data)
     st.stop()
 
 # --- HEADER & SIDEBAR ---

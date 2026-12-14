@@ -1,0 +1,419 @@
+"""Ansicht "Mein Depot": echte Buchungen (Kauf, Verkauf, Dividende) in SQLite.
+
+Die Daten liegen in config/depot.db (siehe depot_db.py). Alle Beträge werden
+in EUR erfasst, so wie sie auf der Abrechnung des Brokers stehen.
+"""
+
+from datetime import date
+
+import pandas as pd
+import streamlit as st
+import yfinance as yf
+
+import depot_db as db
+from depot_db import DIVIDENDE, KAUF, VERKAUF, BuchungsFehler
+
+ETF_TYPES = ("ETF", "MUTUALFUND")
+
+
+def _eur(value):
+    if value is None:
+        return "N/A"
+    return f"{value:,.2f} €".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _pct(value):
+    return "N/A" if value is None else f"{value:+.2f} %".replace(".", ",")
+
+
+def _nonce(name):
+    """Zähler für Widget-Schlüssel, damit Eingabefelder nach dem Speichern leer sind."""
+    return st.session_state.setdefault(f"dp_nonce_{name}", 0)
+
+
+def _reset(name):
+    st.session_state[f"dp_nonce_{name}"] = _nonce(name) + 1
+
+
+def _merke_meldung(text):
+    """Meldung, die nach st.rerun() oben in der Ansicht angezeigt wird."""
+    st.session_state["dp_meldung"] = text
+
+
+# ---------------------------------------------------------------------------
+# Kurse
+# ---------------------------------------------------------------------------
+
+def _aktueller_kurs(ticker, load_stock_data):
+    """Letzter Kurs in EUR oder None (z. B. wenn die Umrechnung fehlschlägt)."""
+    try:
+        hist, info = load_stock_data(ticker, "5d")
+    except Exception:
+        return None
+    if hist.empty or info.get("currency") != "EUR":
+        return None
+    close = hist["Close"].dropna()
+    return float(close.iloc[-1]) if not close.empty else None
+
+
+# ---------------------------------------------------------------------------
+# Tab: Bestand
+# ---------------------------------------------------------------------------
+
+def _tab_bestand(conn, load_stock_data):
+    alle = db.buchungen(conn)
+    if not alle:
+        st.info("Noch keine Buchungen. Lege im Tab **➕ Buchung erfassen** deinen ersten Kauf an.")
+        return
+    papiere = {w["id"]: w for w in db.wertpapiere(conn)}
+    positionen = db.positionen_berechnen(alle)
+
+    offen, geschlossen, ohne_kurs = [], [], []
+    for wp_id, p in positionen.items():
+        w = papiere[wp_id]
+        zeile = {"Wertpapier": w["name"], "Ticker": w["ticker"], "Typ": w["typ"], **p}
+        if p["stueck"] > 0:
+            kurs = _aktueller_kurs(w["ticker"], load_stock_data)
+            if kurs is None:
+                ohne_kurs.append(w["ticker"])
+            zeile["kurs"] = kurs
+            zeile["kurswert"] = kurs * p["stueck"] if kurs is not None else None
+            zeile["gewinn"] = zeile["kurswert"] - p["einstand"] if kurs is not None else None
+            zeile["gewinn_pct"] = (zeile["gewinn"] / p["einstand"] * 100
+                                   if kurs is not None and p["einstand"] > 0 else None)
+            offen.append(zeile)
+        else:
+            geschlossen.append(zeile)
+
+    if ohne_kurs:
+        st.warning("Kein aktueller Kurs in EUR für: " + ", ".join(ohne_kurs) +
+                   ". Kurswert und Gewinn dieser Positionen fehlen in den Summen.")
+
+    einstand = sum(z["einstand"] for z in offen)
+    kurswert = sum(z["kurswert"] for z in offen if z["kurswert"] is not None)
+    einstand_mit_kurs = sum(z["einstand"] for z in offen if z["kurswert"] is not None)
+    unrealisiert = kurswert - einstand_mit_kurs
+    realisiert = sum(p["realisiert"] for p in positionen.values())
+    div_netto = sum(p["dividenden_netto"] for p in positionen.values())
+    kosten = sum(p["gebuehren"] for p in positionen.values())
+    steuern = sum(p["steuern"] + p["quellensteuer"] for p in positionen.values())
+
+    c = st.columns(3)
+    c[0].metric("Depotwert", _eur(kurswert))
+    c[1].metric("Einstand (offene Positionen)", _eur(einstand))
+    c[2].metric("Kursgewinn offen", _eur(unrealisiert),
+                delta=_pct(unrealisiert / einstand_mit_kurs * 100) if einstand_mit_kurs else None)
+    c = st.columns(3)
+    c[0].metric("Realisierte Gewinne", _eur(realisiert),
+                help="Verkaufserlös nach Gebühren minus Einstand der verkauften Stücke (FIFO), "
+                     "vor Steuern.")
+    c[1].metric("Dividenden netto", _eur(div_netto),
+                help="Bruttodividende minus Quellensteuer, Steuern und Gebühren.")
+    c[2].metric("Gebühren / Steuern gesamt", f"{_eur(kosten)} / {_eur(steuern)}",
+                help="Alle Gebühren (auch beim Kauf) und alle Steuern inkl. Quellensteuer.")
+
+    st.markdown("#### Offene Positionen")
+    if offen:
+        df = pd.DataFrame([{
+            "Wertpapier": z["Wertpapier"], "Ticker": z["Ticker"], "Typ": z["Typ"],
+            "Stück": z["stueck"], "Einstand €": z["einstand"],
+            "Einstand/Stück €": z["einstand"] / z["stueck"],
+            "Kurs €": z["kurs"], "Kurswert €": z["kurswert"],
+            "Gewinn €": z["gewinn"], "Gewinn %": z["gewinn_pct"],
+            "Anteil %": (z["kurswert"] / kurswert * 100) if z["kurswert"] and kurswert else None,
+            "Dividenden netto €": z["dividenden_netto"], "Realisiert €": z["realisiert"],
+            "Erster Kauf": pd.to_datetime(z["erster_kauf"]),
+        } for z in offen]).sort_values("Kurswert €", ascending=False, na_position="last")
+        st.dataframe(df, hide_index=True, width="stretch", column_config={
+            "Stück": st.column_config.NumberColumn(format="%.4f"),
+            "Einstand €": st.column_config.NumberColumn(format="%.2f"),
+            "Einstand/Stück €": st.column_config.NumberColumn(format="%.2f"),
+            "Kurs €": st.column_config.NumberColumn(format="%.2f"),
+            "Kurswert €": st.column_config.NumberColumn(format="%.2f"),
+            "Gewinn €": st.column_config.NumberColumn(format="%+.2f"),
+            "Gewinn %": st.column_config.NumberColumn(format="%+.2f %%"),
+            "Anteil %": st.column_config.NumberColumn(format="%.1f %%"),
+            "Dividenden netto €": st.column_config.NumberColumn(format="%.2f"),
+            "Realisiert €": st.column_config.NumberColumn(format="%+.2f"),
+            "Erster Kauf": st.column_config.DateColumn(format="DD.MM.YYYY"),
+        })
+    else:
+        st.caption("Keine offenen Positionen.")
+
+    if geschlossen:
+        with st.expander(f"Geschlossene Positionen ({len(geschlossen)})"):
+            df = pd.DataFrame([{
+                "Wertpapier": z["Wertpapier"], "Ticker": z["Ticker"],
+                "Realisiert €": z["realisiert"], "Dividenden netto €": z["dividenden_netto"],
+                "Steuern €": z["steuern"] + z["quellensteuer"],
+            } for z in geschlossen])
+            st.dataframe(df, hide_index=True, width="stretch", column_config={
+                "Realisiert €": st.column_config.NumberColumn(format="%+.2f"),
+                "Dividenden netto €": st.column_config.NumberColumn(format="%.2f"),
+                "Steuern €": st.column_config.NumberColumn(format="%.2f"),
+            })
+            st.caption("Wertpapiere bleiben mit ihren Dividenden und Gewinnen erhalten, "
+                       "auch wenn alle Stücke verkauft sind.")
+
+    st.caption("Einstand = Kurswert der noch gehaltenen Stücke plus anteilige Kaufgebühren, "
+               "nach FIFO (zuerst gekaufte Stücke werden zuerst verkauft). Kurse von Yahoo "
+               "Finance, tagesgenau in EUR umgerechnet.")
+
+
+# ---------------------------------------------------------------------------
+# Eingabefelder für Buchungen (Erfassen und Bearbeiten)
+# ---------------------------------------------------------------------------
+
+def _buchungsfelder(art, prefix, vorgabe=None, bestand=None):
+    """Zeichnet die Eingabefelder und gibt die Werte als dict zurück.
+
+    vorgabe: vorhandene Buchung (Bearbeiten) oder None (neue Buchung).
+    bestand: aktueller Bestand, wird bei einer neuen Dividende als Stückzahl vorgeschlagen.
+    """
+    v = vorgabe or {}
+    prefix = f"{prefix}_{art}"  # eigene Felder je Buchungsart, nichts wird übernommen
+    c = st.columns(3)
+    datum = c[0].date_input("Datum", value=date.fromisoformat(v["datum"]) if v else date.today(),
+                            min_value=date(1990, 1, 1), max_value=date.today(),
+                            format="DD.MM.YYYY", key=f"{prefix}_datum")
+    if art == DIVIDENDE:
+        stueck_vorschlag = v.get("stueck") if vorgabe else bestand
+        stueck = c[1].number_input("Stück (optional)", min_value=0.0, value=float(stueck_vorschlag or 0),
+                                   step=1.0, format="%.6f", key=f"{prefix}_stueck",
+                                   help="Stückzahl am Ex-Tag, nur zur Information.")
+        betrag = c[2].number_input("Dividende brutto €", min_value=0.0,
+                                   value=float(v.get("betrag") or 0), step=1.0, format="%.2f",
+                                   key=f"{prefix}_betrag")
+    else:
+        stueck = c[1].number_input("Stück", min_value=0.0, value=float(v.get("stueck") or 0),
+                                   step=1.0, format="%.6f", key=f"{prefix}_stueck")
+        betrag = c[2].number_input("Kurswert €", min_value=0.0, value=float(v.get("betrag") or 0),
+                                   step=10.0, format="%.2f", key=f"{prefix}_betrag",
+                                   help="Stück × Kurs laut Abrechnung, ohne Gebühren und Steuern.")
+    c = st.columns(3)
+    gebuehren = c[0].number_input("Gebühren €", min_value=0.0, value=float(v.get("gebuehren") or 0),
+                                  step=1.0, format="%.2f", key=f"{prefix}_gebuehren",
+                                  help="Provision, Börsenplatzentgelt, Fremdspesen.")
+    steuern = c[1].number_input("Steuern €", min_value=0.0, value=float(v.get("steuern") or 0),
+                                step=1.0, format="%.2f", key=f"{prefix}_steuern",
+                                help="Abgeltungsteuer, Solidaritätszuschlag und ggf. Kirchensteuer.")
+    quellensteuer = 0.0
+    if art == DIVIDENDE:
+        quellensteuer = c[2].number_input("Quellensteuer €", min_value=0.0,
+                                          value=float(v.get("quellensteuer") or 0), step=1.0,
+                                          format="%.2f", key=f"{prefix}_qst",
+                                          help="Im Ausland einbehaltene Steuer, z. B. 15 % bei US-Aktien.")
+    notiz = st.text_input("Notiz (optional)", value=v.get("notiz") or "", key=f"{prefix}_notiz")
+
+    # Zusammenfassung wie auf der Abrechnung
+    if art == KAUF and betrag > 0:
+        kurs = f", Kurs {_eur(betrag / stueck)}" if stueck > 0 else ""
+        st.caption(f"Belastung: **{_eur(betrag + gebuehren + steuern)}**{kurs}")
+    elif art == VERKAUF and betrag > 0:
+        kurs = f", Kurs {_eur(betrag / stueck)}" if stueck > 0 else ""
+        st.caption(f"Gutschrift: **{_eur(betrag - gebuehren - steuern)}**{kurs}")
+    elif art == DIVIDENDE and betrag > 0:
+        st.caption(f"Netto-Gutschrift: **{_eur(betrag - gebuehren - steuern - quellensteuer)}**")
+
+    return {"datum": datum, "stueck": stueck if stueck > 0 else None, "betrag": betrag,
+            "gebuehren": gebuehren, "steuern": steuern, "quellensteuer": quellensteuer,
+            "notiz": notiz}
+
+
+# ---------------------------------------------------------------------------
+# Tab: Buchung erfassen
+# ---------------------------------------------------------------------------
+
+def _wertpapier_suche(prefix):
+    """Sucht ein neues Wertpapier. Rückgabe: (ticker, name, typ) oder None."""
+    query = st.text_input("Aktie/ETF suchen (Name, Ticker, ISIN):", key=f"{prefix}_suche").strip()
+    if not query:
+        return None
+    try:
+        quotes = yf.Search(query).quotes
+    except Exception:
+        st.error("Fehler bei der Suche.")
+        return None
+    quotes = [q for q in quotes if q.get("symbol")]
+    if not quotes:
+        st.info("Keine Ergebnisse gefunden.")
+        return None
+    labels = {
+        f"{q.get('shortname') or q.get('longname') or q['symbol']} ({q['symbol']}) "
+        f"[{q.get('exchange', 'N/A')}] · {q.get('quoteType', '')}": q for q in quotes
+    }
+    q = labels[st.selectbox("Suchergebnisse:", list(labels), key=f"{prefix}_treffer")]
+    typ = "ETF" if str(q.get("quoteType", "")).upper() in ETF_TYPES else "Aktie"
+    return q["symbol"], q.get("longname") or q.get("shortname") or q["symbol"], typ
+
+
+def _tab_erfassen(conn):
+    n = _nonce("erfassen")
+    prefix = f"dp_neu_{n}"
+    papiere = db.wertpapiere(conn)
+    positionen = db.positionen_berechnen(db.buchungen(conn))
+
+    art = st.radio("Buchungsart", [KAUF, VERKAUF, DIVIDENDE], horizontal=True, key="dp_art")
+
+    wahl_neu = "🔎 Neues Wertpapier suchen"
+    if art == KAUF:
+        optionen = [wahl_neu] + [w["id"] for w in papiere]
+    else:
+        # Verkauf nur mit Bestand; Dividende für alle bekannten Wertpapiere
+        optionen = [w["id"] for w in papiere
+                    if art == DIVIDENDE or positionen.get(w["id"], {}).get("stueck", 0) > 0]
+        if not optionen:
+            st.info("Es gibt noch keine Wertpapiere mit Bestand. Erfasse zuerst einen Kauf."
+                    if art == VERKAUF else "Es gibt noch keine Wertpapiere. Erfasse zuerst einen Kauf.")
+            return
+    namen = {w["id"]: f"{w['name']} ({w['ticker']})" for w in papiere}
+    auswahl = st.selectbox("Wertpapier", optionen, format_func=lambda o: namen.get(o, o),
+                           key=f"{prefix}_wp")
+
+    neu = None
+    if auswahl == wahl_neu:
+        neu = _wertpapier_suche(prefix)
+        if neu is None:
+            return
+    else:
+        bestand = positionen.get(auswahl, {}).get("stueck", 0)
+        st.caption(f"Aktueller Bestand: {bestand:g} Stück".replace(".", ","))
+
+    werte = _buchungsfelder(art, prefix, bestand=None if neu else positionen.get(auswahl, {}).get("stueck"))
+    if st.button(f"💾 {art} speichern", type="primary", key=f"{prefix}_speichern"):
+        try:
+            wp_id = auswahl
+            if neu is not None:
+                wp_id = db.wertpapier_anlegen(conn, neu[0], neu[1], neu[2])
+            db.buchung_anlegen(conn, wp_id, art, **werte)
+        except BuchungsFehler as exc:
+            st.error(str(exc))
+            return
+        _merke_meldung(f"{art} gespeichert.")
+        _reset("erfassen")
+        st.rerun()
+
+
+# ---------------------------------------------------------------------------
+# Tab: Buchungen (Liste, bearbeiten, löschen)
+# ---------------------------------------------------------------------------
+
+def _gesamt(b):
+    if b["art"] == KAUF:
+        return -(b["betrag"] + b["gebuehren"] + b["steuern"])
+    if b["art"] == VERKAUF:
+        return b["betrag"] - b["gebuehren"] - b["steuern"]
+    return db.netto_dividende(b)
+
+
+def _tab_buchungen(conn):
+    alle = db.buchungen(conn)
+    if not alle:
+        st.info("Noch keine Buchungen.")
+        return
+
+    c = st.columns(2)
+    papiere = sorted({(b["wertpapier_id"], f"{b['name']} ({b['ticker']})") for b in alle},
+                     key=lambda x: x[1])
+    filter_wp = c[0].selectbox("Wertpapier", [None] + [p[0] for p in papiere],
+                               format_func=lambda i: "Alle" if i is None else dict(papiere)[i],
+                               key="dp_filter_wp")
+    filter_art = c[1].multiselect("Buchungsart", [KAUF, VERKAUF, DIVIDENDE],
+                                  default=[KAUF, VERKAUF, DIVIDENDE], key="dp_filter_art")
+    liste = [b for b in alle if (filter_wp is None or b["wertpapier_id"] == filter_wp)
+             and b["art"] in filter_art]
+    liste = list(reversed(liste))  # neueste zuerst
+
+    df = pd.DataFrame([{
+        "Nr.": b["id"], "Datum": pd.to_datetime(b["datum"]), "Art": b["art"],
+        "Wertpapier": b["name"], "Ticker": b["ticker"], "Stück": b["stueck"],
+        "Kurswert/Brutto €": b["betrag"], "Gebühren €": b["gebuehren"], "Steuern €": b["steuern"],
+        "Quellensteuer €": b["quellensteuer"], "Gesamt €": _gesamt(b), "Notiz": b["notiz"] or "",
+    } for b in liste])
+    st.dataframe(df, hide_index=True, width="stretch", column_config={
+        "Datum": st.column_config.DateColumn(format="DD.MM.YYYY"),
+        "Stück": st.column_config.NumberColumn(format="%.4f"),
+        "Kurswert/Brutto €": st.column_config.NumberColumn(format="%.2f"),
+        "Gebühren €": st.column_config.NumberColumn(format="%.2f"),
+        "Steuern €": st.column_config.NumberColumn(format="%.2f"),
+        "Quellensteuer €": st.column_config.NumberColumn(format="%.2f"),
+        "Gesamt €": st.column_config.NumberColumn(
+            format="%+.2f", help="Belastung (−) bzw. Gutschrift (+) laut Abrechnung"),
+    })
+
+    st.markdown("#### Buchung bearbeiten oder löschen")
+    if not liste:
+        return
+    labels = {b["id"]: f"Nr. {b['id']} · {pd.to_datetime(b['datum']):%d.%m.%Y} · {b['art']} · "
+                       f"{b['name']} · {_eur(b['betrag'])}" for b in liste}
+    bid = st.selectbox("Buchung", list(labels), format_func=labels.get, key="dp_edit_wahl")
+    b = next(x for x in liste if x["id"] == bid)
+    prefix = f"dp_edit_{bid}_{_nonce('edit')}"
+    werte = _buchungsfelder(b["art"], prefix, vorgabe=b)
+
+    c = st.columns([1, 1, 2])
+    if c[0].button("💾 Änderungen speichern", key=f"{prefix}_speichern"):
+        try:
+            db.buchung_aendern(conn, bid, **werte)
+        except BuchungsFehler as exc:
+            st.error(str(exc))
+        else:
+            _merke_meldung("Buchung geändert.")
+            _reset("edit")
+            st.rerun()
+    sicher = c[2].checkbox("Ja, diese Buchung löschen", key=f"{prefix}_sicher")
+    if c[1].button("🗑️ Löschen", disabled=not sicher, key=f"{prefix}_loeschen"):
+        try:
+            db.buchung_loeschen(conn, bid)
+        except BuchungsFehler as exc:
+            st.error(str(exc))
+        else:
+            _merke_meldung("Buchung gelöscht.")
+            _reset("edit")
+            st.rerun()
+
+    ohne = [w for w in db.wertpapiere(conn)
+            if not any(x["wertpapier_id"] == w["id"] for x in alle)]
+    if ohne:
+        with st.expander(f"Wertpapiere ohne Buchungen ({len(ohne)})"):
+            for w in ohne:
+                cc = st.columns([4, 1])
+                cc[0].write(f"{w['name']} ({w['ticker']})")
+                if cc[1].button("🗑️", key=f"dp_wp_del_{w['id']}", help="Wertpapier löschen"):
+                    db.wertpapier_loeschen(conn, w["id"])
+                    st.rerun()
+
+
+# ---------------------------------------------------------------------------
+# Einstieg
+# ---------------------------------------------------------------------------
+
+def show_depot(load_stock_data):
+    st.title("🏦 Mein Depot (in EUR)")
+    # Fester Platz für Meldungen: Ein Element, das nur manchmal vor den Tabs steht,
+    # würde die Tabs neu aufbauen und auf den ersten Tab zurückspringen lassen.
+    meldung_slot = st.empty()
+    meldung = st.session_state.pop("dp_meldung", None)
+    if meldung:
+        meldung_slot.success(meldung)
+    try:
+        conn = db.connect()
+    except Exception as exc:
+        st.error(f"Die Depot-Datenbank konnte nicht geöffnet werden: {exc}")
+        return
+    try:
+        # Mit key und on_change="rerun" merkt sich Streamlit den gewählten Tab (nach dem
+        # Speichern bleibt man im Tab) und führt nur den Inhalt des offenen Tabs aus.
+        tabs = st.tabs(["📊 Bestand", "➕ Buchung erfassen", "📒 Buchungen"],
+                       key="dp_tabs", on_change="rerun")
+        inhalte = (lambda: _tab_bestand(conn, load_stock_data),
+                   lambda: _tab_erfassen(conn),
+                   lambda: _tab_buchungen(conn))
+        for tab, inhalt in zip(tabs, inhalte):
+            with tab:
+                if tab.open:
+                    inhalt()
+    finally:
+        conn.close()
+    st.caption("🔒 Die Buchungen liegen nur lokal in `config/depot.db` und werden nicht in Git "
+               "eingecheckt. Zum Sichern genügt es, diese Datei zu kopieren.")

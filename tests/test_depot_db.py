@@ -1,0 +1,190 @@
+"""Tests für depot_db.py (SQLite-Datenhaltung und FIFO-Berechnung).
+
+Aufruf aus dem Projektverzeichnis:
+    python3 -m unittest discover -s tests
+"""
+
+import os
+import sqlite3
+import sys
+import tempfile
+import unittest
+from datetime import date, timedelta
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import depot_db as db  # noqa: E402
+from depot_db import DIVIDENDE, KAUF, VERKAUF, BuchungsFehler  # noqa: E402
+
+
+class DepotTestCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "config" / "depot.db"
+        self.conn = db.connect(self.path)
+        self.wp = db.wertpapier_anlegen(self.conn, "nvda", "NVIDIA  Corporation")
+
+    def tearDown(self):
+        self.conn.close()
+        self.tmp.cleanup()
+
+    def kauf(self, datum, stueck, betrag, gebuehren=0.0, steuern=0.0, wp=None):
+        return db.buchung_anlegen(self.conn, wp or self.wp, KAUF, datum, betrag, stueck=stueck,
+                                  gebuehren=gebuehren, steuern=steuern)
+
+    def verkauf(self, datum, stueck, betrag, gebuehren=0.0, steuern=0.0):
+        return db.buchung_anlegen(self.conn, self.wp, VERKAUF, datum, betrag, stueck=stueck,
+                                  gebuehren=gebuehren, steuern=steuern)
+
+    def position(self):
+        return db.positionen_berechnen(db.buchungen(self.conn))[self.wp]
+
+
+class TestSchema(DepotTestCase):
+    def test_datei_und_version(self):
+        self.assertTrue(self.path.exists())
+        version = self.conn.execute("PRAGMA user_version").fetchone()[0]
+        self.assertEqual(version, db.SCHEMA_VERSION)
+
+    def test_erneutes_oeffnen_behaelt_daten(self):
+        self.kauf("2026-01-05", 10, 1000)
+        self.conn.close()
+        self.conn = db.connect(self.path)
+        self.assertEqual(len(db.buchungen(self.conn)), 1)
+
+    def test_migration_von_aelterer_version(self):
+        """Eine DB mit Version 1 wird beim Öffnen auf den aktuellen Stand gebracht."""
+        alt = Path(self.tmp.name) / "alt.db"
+        conn = sqlite3.connect(alt)
+        conn.executescript(db.MIGRATIONEN[0] + ";PRAGMA user_version = 1;")
+        conn.execute("INSERT INTO wertpapiere (ticker, name, angelegt) VALUES ('X', 'X', 'heute')")
+        conn.commit()
+        conn.close()
+        conn = db.connect(alt)
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], db.SCHEMA_VERSION)
+        self.assertEqual(len(db.wertpapiere(conn)), 1)
+        conn.close()
+
+    def test_neuere_version_wird_abgelehnt(self):
+        self.conn.execute(f"PRAGMA user_version = {db.SCHEMA_VERSION + 1}")
+        with self.assertRaises(RuntimeError):
+            db.migrate(self.conn)
+
+
+class TestWertpapiere(DepotTestCase):
+    def test_ticker_und_name_normalisiert(self):
+        wp = db.wertpapiere(self.conn)[0]
+        self.assertEqual(wp["ticker"], "NVDA")
+        self.assertEqual(wp["name"], "NVIDIA Corporation")
+
+    def test_doppelt_anlegen_liefert_gleiche_id(self):
+        self.assertEqual(db.wertpapier_anlegen(self.conn, "NVDA", "x"), self.wp)
+
+    def test_loeschen_mit_buchungen_verboten(self):
+        self.kauf("2026-01-05", 1, 100)
+        with self.assertRaises(BuchungsFehler):
+            db.wertpapier_loeschen(self.conn, self.wp)
+
+    def test_loeschen_ohne_buchungen(self):
+        db.wertpapier_loeschen(self.conn, self.wp)
+        self.assertEqual(db.wertpapiere(self.conn), [])
+
+
+class TestBuchungen(DepotTestCase):
+    def test_verkauf_ueber_bestand_abgelehnt(self):
+        self.kauf("2026-01-05", 10, 1000)
+        with self.assertRaises(BuchungsFehler):
+            self.verkauf("2026-02-01", 11, 1500)
+
+    def test_verkauf_vor_kauf_abgelehnt(self):
+        self.kauf("2026-03-01", 10, 1000)
+        with self.assertRaises(BuchungsFehler):
+            self.verkauf("2026-02-01", 5, 600)
+
+    def test_kauf_und_verkauf_am_selben_tag(self):
+        self.kauf("2026-03-01", 10, 1000)
+        self.verkauf("2026-03-01", 10, 1100)
+        self.assertEqual(self.position()["stueck"], 0.0)
+
+    def test_kauf_loeschen_der_verkauf_deckt_abgelehnt(self):
+        k = self.kauf("2026-01-05", 10, 1000)
+        self.verkauf("2026-02-01", 10, 1200)
+        with self.assertRaises(BuchungsFehler):
+            db.buchung_loeschen(self.conn, k)
+
+    def test_aendern_prueft_bestand(self):
+        self.kauf("2026-01-05", 10, 1000)
+        v = self.verkauf("2026-02-01", 5, 600)
+        with self.assertRaises(BuchungsFehler):
+            db.buchung_aendern(self.conn, v, stueck=20)
+        db.buchung_aendern(self.conn, v, stueck=8, betrag=960)
+        self.assertAlmostEqual(self.position()["stueck"], 2.0)
+
+    def test_zukunft_abgelehnt(self):
+        with self.assertRaises(BuchungsFehler):
+            self.kauf(date.today() + timedelta(days=1), 1, 100)
+
+    def test_dividende_abzuege_hoeher_als_brutto(self):
+        self.kauf("2026-01-05", 10, 1000)
+        with self.assertRaises(BuchungsFehler):
+            db.buchung_anlegen(self.conn, self.wp, DIVIDENDE, "2026-03-01", 10, steuern=8,
+                               quellensteuer=3)
+
+    def test_negativer_betrag_abgelehnt(self):
+        with self.assertRaises(BuchungsFehler):
+            self.kauf("2026-01-05", 10, -1)
+
+    def test_bruchstuecke(self):
+        self.kauf("2026-01-05", 0.123456, 25)
+        self.assertAlmostEqual(self.position()["stueck"], 0.123456)
+
+
+class TestFIFO(DepotTestCase):
+    def test_einstand_mit_nebenkosten(self):
+        self.kauf("2026-01-05", 10, 1000, gebuehren=5)
+        p = self.position()
+        self.assertEqual(p["stueck"], 10)
+        self.assertAlmostEqual(p["einstand"], 1005)
+
+    def test_fifo_teilverkauf(self):
+        self.kauf("2026-01-05", 10, 1000)   # 100 je Stück
+        self.kauf("2026-02-05", 10, 2000)   # 200 je Stück
+        self.verkauf("2026-03-05", 15, 3000, gebuehren=10)
+        p = self.position()
+        # verkauft: 10 x 100 + 5 x 200 = 2000 Einstand; Erlös 3000 - 10 = 2990
+        self.assertAlmostEqual(p["realisiert"], 990)
+        self.assertAlmostEqual(p["stueck"], 5)
+        self.assertAlmostEqual(p["einstand"], 1000)
+
+    def test_steuern_beim_verkauf_getrennt(self):
+        self.kauf("2026-01-05", 10, 1000)
+        self.verkauf("2026-03-05", 10, 1500, steuern=131.88)
+        p = self.position()
+        self.assertAlmostEqual(p["realisiert"], 500)
+        self.assertAlmostEqual(p["steuern"], 131.88)
+
+    def test_dividenden_bleiben_nach_komplettverkauf(self):
+        self.kauf("2026-01-05", 10, 1000)
+        db.buchung_anlegen(self.conn, self.wp, DIVIDENDE, "2026-02-01", 20, stueck=10,
+                           quellensteuer=3, steuern=2.5)
+        self.verkauf("2026-03-05", 10, 1100)
+        p = self.position()
+        self.assertEqual(p["stueck"], 0.0)
+        self.assertEqual(p["einstand"], 0.0)
+        self.assertAlmostEqual(p["dividenden_brutto"], 20)
+        self.assertAlmostEqual(p["dividenden_netto"], 14.5)
+        self.assertAlmostEqual(p["quellensteuer"], 3)
+        self.assertEqual(len(db.wertpapiere(self.conn)), 1)
+
+    def test_mehrere_wertpapiere_getrennt(self):
+        sap = db.wertpapier_anlegen(self.conn, "SAP.DE", "SAP")
+        self.kauf("2026-01-05", 10, 1000)
+        self.kauf("2026-01-05", 2, 400, wp=sap)
+        pos = db.positionen_berechnen(db.buchungen(self.conn))
+        self.assertEqual(pos[self.wp]["stueck"], 10)
+        self.assertEqual(pos[sap]["stueck"], 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
