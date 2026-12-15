@@ -40,5 +40,36 @@ class TestScaleToReference(unittest.TestCase):
         self.assertIsNone(pa.scale_to_reference(reihe([1, 2]), None))
 
 
+class TestDistanceFromHigh(unittest.TestCase):
+    def test_abstand_zum_hoch(self):
+        d = pa.distance_from_high(reihe([100, 120, 90, 108]))
+        self.assertAlmostEqual(d["high"], 120)
+        self.assertAlmostEqual(d["pct"], -10)
+        self.assertEqual(d["high_date"], pd.Timestamp("2026-01-06"))
+
+    def test_neues_hoch(self):
+        self.assertAlmostEqual(pa.distance_from_high(reihe([100, 110, 130]))["pct"], 0)
+
+    def test_leer(self):
+        self.assertIsNone(pa.distance_from_high(pd.Series(dtype=float)))
+        self.assertIsNone(pa.distance_from_high(None))
+
+
+class TestDipStage(unittest.TestCase):
+    def test_keine_stufe(self):
+        self.assertEqual(pa.dip_stage(-4.0), (None, 10, 6.0))
+
+    def test_erste_stufe_genau(self):
+        self.assertEqual(pa.dip_stage(-10.0), (10, 20, 10.0))
+
+    def test_zweite_stufe(self):
+        stufe, naechste, rest = pa.dip_stage(-23.5)
+        self.assertEqual((stufe, naechste), (20, 30))
+        self.assertAlmostEqual(rest, 6.5)
+
+    def test_alle_stufen(self):
+        self.assertEqual(pa.dip_stage(-35.0), (30, None, None))
+
+
 if __name__ == "__main__":
     unittest.main()
