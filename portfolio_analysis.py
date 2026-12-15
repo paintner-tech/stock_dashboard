@@ -359,6 +359,41 @@ def drawdown_series(values):
     return (values / values.cummax() - 1) * 100
 
 
+# Nachkauf-Stufen: Abstand zum Allzeithoch in Prozent, ab dem nachgekauft wird.
+DIP_LEVELS = (10, 20, 30)
+
+
+def distance_from_high(values):
+    """Abstand des letzten Werts zum Höchststand der ganzen Reihe.
+
+    Rückgabe: dict mit high, high_date, last, last_date und pct (0 oder
+    negativ), oder None, wenn die Reihe leer ist.
+    """
+    values = values.dropna() if values is not None else None
+    if values is None or values.empty or values.max() <= 0:
+        return None
+    high_date = values.idxmax()
+    high = values.loc[high_date]
+    last = values.iloc[-1]
+    return {"high": high, "high_date": high_date, "last": last,
+            "last_date": values.index[-1], "pct": (last / high - 1) * 100}
+
+
+def dip_stage(pct, levels=DIP_LEVELS):
+    """Welche Nachkauf-Stufe ist bei pct (z. B. -14.2) erreicht?
+
+    Rückgabe: (erreichte Stufe oder None, nächste Stufe oder None,
+    Prozentpunkte bis zur nächsten Stufe oder None).
+    """
+    levels = sorted(levels)
+    drop = -pct
+    reached = [lvl for lvl in levels if drop >= lvl]
+    upcoming = [lvl for lvl in levels if drop < lvl]
+    nxt = upcoming[0] if upcoming else None
+    return (reached[-1] if reached else None, nxt,
+            (nxt - drop) if nxt is not None else None)
+
+
 def correlation_matrix(prices, min_days=20):
     returns = prices.pct_change().dropna(how="all")
     if len(returns) < min_days or returns.shape[1] < 2:

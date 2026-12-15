@@ -358,7 +358,56 @@ def _benchmark_short(benchmark):
     return label.split(" (")[0] if benchmark else "Benchmark"
 
 
-def _tab_chart(rows, prices, values, bench, late, mode, bench_name="Benchmark"):
+def _dip_section(values_full, bench_full, start, bench_name):
+    """Abstand zum Allzeithoch von Benchmark und Depot mit Nachkauf-Stufen."""
+    levels = pa.DIP_LEVELS
+    st.markdown("#### 🎯 Abstand zum Allzeithoch & Nachkauf-Stufen")
+    candidates = ((bench_name, bench_full, "#ff7f0e"), ("Mein Depot", values_full, "#1f77b4"))
+    items = [(name, s, color, pa.distance_from_high(s)) for name, s, color in candidates]
+    items = [it for it in items if it[3] is not None]
+    if not items:
+        st.info("Für den Abstand zum Hoch liegen keine Kursdaten vor.")
+        return
+
+    cols = st.columns(len(items))
+    for col, (name, _, _, d) in zip(cols, items):
+        stage, nxt, rest = pa.dip_stage(d["pct"], levels)
+        if stage is not None:
+            signal = f"🟢 Nachkauf-Stufe −{stage} % erreicht"
+            if nxt is not None:
+                signal += f" · noch {rest:.1f} %-Pkt. bis −{nxt} %"
+        else:
+            signal = f"⚪ noch {rest:.1f} %-Pkt. bis zur Stufe −{nxt} %"
+        col.metric(f"{name}: Abstand zum Allzeithoch", _fmt_pct(d["pct"]),
+                   help=f"Hoch am {d['high_date']:%d.%m.%Y}, letzter Wert {d['last_date']:%d.%m.%Y}.")
+        col.markdown(signal)
+        col.caption(f"Allzeithoch {d['high_date']:%d.%m.%Y} · "
+                    + " · ".join(f"−{lvl} % bei {_fmt_eur(d['high'] * (1 - lvl / 100))}" for lvl in levels))
+
+    fig = go.Figure()
+    lo = 0.0
+    for name, s, color, _ in items:
+        dd = pa.drawdown_series(s.dropna()).loc[lambda x: x.index >= start]
+        if dd.empty:
+            continue
+        lo = min(lo, dd.min())
+        fig.add_trace(go.Scatter(x=dd.index, y=dd, mode="lines", name=name, line=dict(width=2, color=color),
+                                 hovertemplate="%{x|%d.%m.%Y}<br>%{y:.2f} %<extra>" + name + "</extra>"))
+    for lvl, dash in zip(levels, ("dot", "dash", "solid")):
+        fig.add_hline(y=-lvl, line=dict(color="#2ca02c", width=1, dash=dash),
+                      annotation_text=f"−{lvl} %", annotation_position="bottom right")
+    fig.update_yaxes(title="Abstand zum Allzeithoch", ticksuffix=" %",
+                     range=[min(lo, -max(levels)) * 1.1, 1])
+    fig.update_layout(height=340, margin=dict(l=20, r=20, t=20, b=20), hovermode="x unified",
+                      legend=dict(orientation="h", y=-0.2))
+    st.plotly_chart(fig, use_container_width=True)
+    st.caption("Das Allzeithoch bezieht sich auf die gesamte geladene Historie (bis zu 10 Jahre), "
+               "unabhängig vom gewählten Zeitraum; der Chart zeigt den gewählten Zeitraum. "
+               "Der Depotwert rechnet mit deinen heutigen Stückzahlen. Grüne Linien = Nachkauf-Stufen.")
+
+
+def _tab_chart(rows, prices, values, bench, late, mode, bench_name="Benchmark",
+               values_full=None, bench_full=None):
     if values is None or len(values) < 2:
         st.warning("Für den Gesamtchart liegen zu wenige Kursdaten vor.")
         return
@@ -432,6 +481,8 @@ def _tab_chart(rows, prices, values, bench, late, mode, bench_name="Benchmark"):
     st.caption("Der Verlauf rechnet mit deinen **heutigen** Stückzahlen: So hätte sich das jetzige Depot "
                "im Zeitraum entwickelt. Käufe/Verkäufe in der Vergangenheit sind nicht berücksichtigt. "
                "Kurse sind dividendenbereinigt und tagesgenau in EUR umgerechnet.")
+
+    _dip_section(values_full, bench_full if bench is not None else None, values.index[0], bench_name)
 
     # --- Kennzahlen ---
     st.markdown("#### 📐 Risiko- & Renditekennzahlen")
@@ -812,6 +863,7 @@ def show_portfolio_dashboard(load_stock_data, config=None):
                    f"das sind {group_share:.1f} % des Gesamtdepots. Alle Anteile beziehen sich auf diese Auswahl.")
 
     values = None
+    values_full = pa.portfolio_value_series(full_prices, {r["ticker"]: r["shares"] for r in rows})
     if len(prices) >= 1:
         values = pa.portfolio_value_series(prices, {r["ticker"]: r["shares"] for r in rows})
         for r in rows:
@@ -819,16 +871,16 @@ def show_portfolio_dashboard(load_stock_data, config=None):
             if len(col) >= 2 and col.iloc[0] > 0:
                 r["perf"] = (col.iloc[-1] / col.iloc[0] - 1) * 100
 
-    bench = None
+    bench = bench_full = None
     if benchmark:
         try:
             b_info = load_info(benchmark)
-            bench = load_history_eur(benchmark, pa.HISTORY_PERIOD, b_info.get("currency", "EUR"))
-            bench = pa.slice_range(bench, start, end)
+            bench_full = load_history_eur(benchmark, pa.HISTORY_PERIOD, b_info.get("currency", "EUR"))
+            bench = pa.slice_range(bench_full, start, end)
             if values is not None and not bench.empty:
                 bench = bench.loc[bench.index >= values.index[0]]
         except Exception:
-            bench = None
+            bench = bench_full = None
 
     total = sum(r["value"] for r in rows)
     tabs = st.tabs(["📋 Übersicht", "📈 Depot-Chart & Analyse", "🏁 Vergleich & Rangliste",
@@ -836,7 +888,8 @@ def show_portfolio_dashboard(load_stock_data, config=None):
     with tabs[0]:
         _tab_overview(rows, total, values, mode, group_share)
     with tabs[1]:
-        _tab_chart(rows, prices, values, bench, late, mode, _benchmark_short(benchmark))
+        _tab_chart(rows, prices, values, bench, late, mode, _benchmark_short(benchmark),
+                   values_full, bench_full)
     with tabs[2]:
         _tab_compare(rows, prices, bench, benchmark, total)
     with tabs[3]:
