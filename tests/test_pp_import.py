@@ -198,13 +198,15 @@ class PPImportTestCase(unittest.TestCase):
         self.assertEqual(sum(1 for b in gelesen["buchungen"] if b["pp_art"] != "DIVIDENDS"), 7)
         self.assertEqual([k["pp_art"] for k in gelesen["konto"]], ["DEPOSIT"])
 
-    def test_nur_wertpapiere_mit_bestand(self):
+    def test_auch_verkaufte_wertpapiere(self):
         d = self.daten()
-        self.assertEqual(set(d["wertpapiere"]), {"wp-airbus", "wp-etf"})
+        self.assertEqual(set(d["wertpapiere"]), {"wp-airbus", "wp-etf", "wp-weg"})
+        self.assertEqual(d["wertpapiere"]["wp-weg"]["bestand"], 0)
+        weg = [b["art"] for b in d["buchungen"] if b["wertpapier"] == "wp-weg"]
+        self.assertEqual(weg, [db.KAUF, db.DIVIDENDE, db.VERKAUF])
         self.assertEqual(d["wertpapiere"]["wp-etf"]["bestand"], 15)
         self.assertEqual(d["wertpapiere"]["wp-etf"]["typ"], "ETF")
         self.assertEqual(d["wertpapiere"]["wp-airbus"]["typ"], "Aktie")
-        self.assertEqual(d["weggelassen"]["Wertpapier ohne Bestand"], 3)
         self.assertEqual(d["weggelassen"]["Umbuchung zwischen PP-Depots"], 2)
         self.assertEqual(d["weggelassen"]["Kontobuchung Einlage"], 1)
         self.assertEqual(d["fehler"], [])
@@ -215,10 +217,12 @@ class PPImportTestCase(unittest.TestCase):
         # PP-Betrag enthält die Gebühren, das Dashboard will den Kurswert
         self.assertEqual((kauf["betrag"], kauf["gebuehren"], kauf["stueck"]), (1000.0, 5.99, 10.0))
         self.assertEqual(kauf["notiz"], "PP: ING · Sparplan")
-        div = next(b for b in d["buchungen"] if b["art"] == db.DIVIDENDE)
+        div = next(b for b in d["buchungen"] if b["art"] == db.DIVIDENDE
+                   and b["wertpapier"] == "wp-airbus")
         # PP-Betrag ist netto, das Dashboard will brutto
         self.assertEqual((div["betrag"], div["steuern"]), (15.91, 2.39))
-        verkauf = next(b for b in d["buchungen"] if b["art"] == db.VERKAUF)
+        verkauf = next(b for b in d["buchungen"] if b["art"] == db.VERKAUF
+                       and b["wertpapier"] == "wp-etf")
         self.assertEqual((verkauf["betrag"], verkauf["notiz"]), (520.0, "PP: Core"))
 
     def test_negativer_bestand_wird_gemeldet(self):
@@ -230,6 +234,7 @@ class PPImportTestCase(unittest.TestCase):
         d = self.daten()
         self.assertTrue(any("negativem Bestand" in g for g in d["weggelassen"]))
         self.assertNotIn("wp-weg", d["wertpapiere"])
+        self.assertEqual(d["weggelassen"]["Wertpapier mit negativem Bestand"], 3)
 
     def test_zuordnung_hat_vorrang(self):
         d = self.daten({"nl0000235190": "air.pa"})
@@ -238,6 +243,12 @@ class PPImportTestCase(unittest.TestCase):
     def test_fehlender_ticker_ist_fehler(self):
         self.xml.write_text(PP_XML.replace("<tickerSymbol>AIR.DE</tickerSymbol>", ""), encoding="utf-8")
         self.assertEqual(len(self.daten()["fehler"]), 1)
+
+    def test_verkauftes_ohne_ticker_nimmt_isin(self):
+        self.xml.write_text(PP_XML.replace("<tickerSymbol>WEG.DE</tickerSymbol>", ""), encoding="utf-8")
+        d = self.daten()
+        self.assertEqual(d["fehler"], [])
+        self.assertEqual(d["wertpapiere"]["wp-weg"]["ticker"], "DE0000000001")
 
     def test_fremdwaehrung_ist_fehler(self):
         self.xml.write_text(PP_XML.replace("<amount>52000</amount>", "<amount>52000</amount>"
@@ -258,17 +269,21 @@ class PPImportTestCase(unittest.TestCase):
         alt = db.wertpapier_anlegen(conn, "VWRL.AS", "Vanguard", typ="Aktie")
         db.buchung_anlegen(conn, alt, db.KAUF, "2020-01-01", 100, stueck=1)
         anzahl = pp.schreiben(conn, self.daten())
-        self.assertEqual(anzahl, 4)
+        self.assertEqual(anzahl, 7)
         wps = {w["ticker"]: w for w in db.wertpapiere(conn)}
-        self.assertEqual(set(wps), {"AIR.DE", "VWRL.AS"})
+        self.assertEqual(set(wps), {"AIR.DE", "VWRL.AS", "WEG.DE"})
         self.assertEqual(wps["VWRL.AS"]["typ"], "Aktie")  # Typ aus dem Dashboard bleibt
         self.assertEqual(wps["AIR.DE"]["isin"], "NL0000235190")
         pos = db.positionen_berechnen(db.buchungen(conn))
         self.assertAlmostEqual(pos[wps["VWRL.AS"]["id"]]["stueck"], 15)
         self.assertAlmostEqual(pos[wps["AIR.DE"]["id"]]["einstand"], 1005.99)
+        weg = pos[wps["WEG.DE"]["id"]]
+        self.assertEqual(weg["stueck"], 0)
+        self.assertAlmostEqual(weg["realisiert"], 600 - 5 - 500)  # Kurswert - Gebühr - Einstand
+        self.assertAlmostEqual(weg["dividenden_brutto"], 5)
         # Wiederholter Import ergibt denselben Stand
         pp.schreiben(conn, self.daten())
-        self.assertEqual(len(db.buchungen(conn)), 4)
+        self.assertEqual(len(db.buchungen(conn)), 7)
         conn.close()
 
     def test_schreiben_bei_fehler_unveraendert(self):
@@ -303,7 +318,7 @@ class PPImportTestCase(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(len(list(self.db_pfad.parent.glob("depot.db.vor-import-*"))), 1)
         conn = db.connect(self.db_pfad)
-        self.assertEqual(len(db.buchungen(conn)), 4)
+        self.assertEqual(len(db.buchungen(conn)), 7)
         conn.close()
 
 

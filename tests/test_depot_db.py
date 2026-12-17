@@ -204,5 +204,40 @@ class TestFIFO(DepotTestCase):
         self.assertEqual(pos[sap]["stueck"], 2)
 
 
+class TestErtraegeUndKosten(DepotTestCase):
+    def setUp(self):
+        super().setUp()
+        self.sap = db.wertpapier_anlegen(self.conn, "SAP.DE", "SAP")
+        self.kauf("2024-01-05", 10, 1000, gebuehren=5)
+        db.buchung_anlegen(self.conn, self.wp, DIVIDENDE, "2024-05-02", 20, quellensteuer=3,
+                           steuern=2.5)
+        self.kauf("2024-06-01", 4, 600, wp=self.sap)
+        db.buchung_anlegen(self.conn, self.sap, DIVIDENDE, "2025-05-10", 8, steuern=2,
+                           gebuehren=0.5)
+        self.verkauf("2025-07-01", 10, 1500, gebuehren=7, steuern=131.88)
+        self.alle = db.buchungen(self.conn)
+
+    def test_nach_jahr(self):
+        e = db.ertraege_und_kosten(self.alle)
+        self.assertEqual(sorted(e), [2024, 2025])
+        self.assertAlmostEqual(e[2024]["dividenden_brutto"], 20)
+        self.assertAlmostEqual(e[2024]["steuern_dividenden"], 5.5)
+        self.assertAlmostEqual(e[2024]["dividenden_netto"], 14.5)
+        self.assertAlmostEqual(e[2024]["gebuehren_handel"], 5)
+        self.assertAlmostEqual(e[2025]["gebuehren_dividenden"], 0.5)
+        self.assertAlmostEqual(e[2025]["dividenden_netto"], 5.5)
+        self.assertAlmostEqual(e[2025]["gebuehren_handel"], 7)
+        self.assertAlmostEqual(e[2025]["steuern_handel"], 131.88)
+
+    def test_nach_wertpapier_und_monat_eines_jahres(self):
+        e = db.ertraege_und_kosten(self.alle, "wertpapier", jahr=2025)
+        self.assertAlmostEqual(e[self.sap]["dividenden_brutto"], 8)
+        self.assertAlmostEqual(e[self.wp]["dividenden_brutto"], 0)
+        self.assertAlmostEqual(e[self.wp]["steuern_handel"], 131.88)
+        m = db.ertraege_und_kosten(self.alle, "monat", jahr=2024)
+        self.assertEqual(sorted(m), [1, 5, 6])
+        self.assertAlmostEqual(m[5]["dividenden_brutto"], 20)
+
+
 if __name__ == "__main__":
     unittest.main()

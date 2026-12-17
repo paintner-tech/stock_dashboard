@@ -354,3 +354,41 @@ def positionen_berechnen(alle_buchungen):
             p["stueck"] = 0.0
             p["einstand"] = 0.0
     return ergebnis
+
+
+# Spalten der Auswertung "Dividenden & Kosten"
+ERTRAG_FELDER = ("dividenden_brutto", "steuern_dividenden", "gebuehren_dividenden",
+                 "dividenden_netto", "gebuehren_handel", "steuern_handel")
+
+
+def ertraege_und_kosten(alle_buchungen, gruppe="jahr", jahr=None):
+    """Summiert Dividenden, Steuern und Gebühren nach Jahr, Monat oder Wertpapier.
+
+    gruppe: "jahr" (Schlüssel 2024), "monat" (Schlüssel 1..12) oder
+            "wertpapier" (Schlüssel wertpapier_id).
+    jahr:   nur Buchungen dieses Jahres (None = alle).
+
+    Rückgabe: dict Schlüssel -> {ERTRAG_FELDER: Summe in EUR}
+      steuern_dividenden = Steuern + Quellensteuer der Dividenden
+      gebuehren_handel   = Gebühren bei Kauf und Verkauf
+      steuern_handel     = Steuern bei Kauf und Verkauf (meist Abgeltungsteuer
+                           auf Verkaufsgewinne)
+    Gruppen ohne jede Buchung fehlen; Gruppen nur mit Käufen erscheinen mit 0.
+    """
+    ergebnis = {}
+    for b in alle_buchungen:
+        datum = date.fromisoformat(b["datum"])
+        if jahr is not None and datum.year != int(jahr):
+            continue
+        schluessel = {"jahr": datum.year, "monat": datum.month,
+                      "wertpapier": b["wertpapier_id"]}[gruppe]
+        z = ergebnis.setdefault(schluessel, dict.fromkeys(ERTRAG_FELDER, 0.0))
+        if b["art"] == DIVIDENDE:
+            z["dividenden_brutto"] += b["betrag"]
+            z["steuern_dividenden"] += b["steuern"] + b["quellensteuer"]
+            z["gebuehren_dividenden"] += b["gebuehren"]
+            z["dividenden_netto"] += netto_dividende(b)
+        else:
+            z["gebuehren_handel"] += b["gebuehren"]
+            z["steuern_handel"] += b["steuern"] + b["quellensteuer"]
+    return ergebnis

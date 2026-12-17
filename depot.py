@@ -7,6 +7,7 @@ in EUR erfasst, so wie sie auf der Abrechnung des Brokers stehen.
 from datetime import date
 
 import pandas as pd
+import plotly.graph_objects as go
 import streamlit as st
 import yfinance as yf
 
@@ -159,6 +160,101 @@ def _tab_bestand(conn, load_stock_data):
     st.caption("Einstand = Kurswert der noch gehaltenen Stücke plus anteilige Kaufgebühren, "
                "nach FIFO (zuerst gekaufte Stücke werden zuerst verkauft). Kurse von Yahoo "
                "Finance, tagesgenau in EUR umgerechnet.")
+
+
+# ---------------------------------------------------------------------------
+# Tab: Dividenden & Kosten
+# ---------------------------------------------------------------------------
+
+_MONATE = ("Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez")
+
+# Spalte -> (Überschrift, Erklärung)
+_ERTRAG_SPALTEN = {
+    "dividenden_brutto": ("Div. brutto €", "Bruttodividenden"),
+    "steuern_dividenden": ("Steuern Div. €", "Steuern auf Dividenden inkl. Quellensteuer"),
+    "gebuehren_dividenden": ("Gebühren Div. €", "Gebühren auf Dividenden"),
+    "dividenden_netto": ("Div. netto €", "Brutto minus Steuern und Gebühren auf Dividenden"),
+    "gebuehren_handel": ("Gebühren Handel €", "Ordergebühren bei Kauf und Verkauf"),
+    "steuern_handel": ("Steuern Handel €", "Steuern bei Kauf und Verkauf, meist Abgeltungsteuer "
+                                           "auf Verkaufsgewinne"),
+}
+
+
+def _ertrag_tabelle(summen, erste_spalte, beschriftung):
+    """Zeigt eine Tabelle mit den Summen je Gruppe und einer Summenzeile."""
+    namen = [name for name, _ in _ERTRAG_SPALTEN.values()]
+    zeilen = [{erste_spalte: beschriftung(k),
+               **{name: z[feld] for feld, (name, _) in _ERTRAG_SPALTEN.items()}}
+              for k, z in summen]
+    if len(zeilen) > 1:
+        zeilen.append({erste_spalte: "Summe", **{n: sum(z[n] for z in zeilen) for n in namen}})
+    st.dataframe(pd.DataFrame(zeilen), hide_index=True, width="stretch", column_config={
+        name: st.column_config.NumberColumn(format="%.2f", help=hilfe)
+        for name, hilfe in _ERTRAG_SPALTEN.values()})
+
+
+def _dividenden_diagramm(x, y, titel):
+    fig = go.Figure(go.Bar(x=x, y=y, text=[_eur(v) if v else "" for v in y], textposition="outside",
+                           hovertemplate="%{x}: %{y:.2f} €<extra></extra>"))
+    fig.update_layout(title=titel, height=340, margin=dict(l=20, r=20, t=40, b=20),
+                      yaxis_title="EUR", xaxis_type="category", showlegend=False)
+    st.plotly_chart(fig, use_container_width=True)
+
+
+def _tab_ertraege(conn):
+    alle = db.buchungen(conn)
+    if not alle:
+        st.info("Noch keine Buchungen.")
+        return
+    papiere = {w["id"]: w for w in db.wertpapiere(conn)}
+    jahre = sorted({int(b["datum"][:4]) for b in alle}, reverse=True)
+
+    c = st.columns([1, 1, 2])
+    jahr = c[0].selectbox("Jahr", [None] + jahre, key="dp_ertrag_jahr",
+                          format_func=lambda j: "Alle Jahre" if j is None else str(j))
+    netto = c[1].radio("Dividenden", ["netto", "brutto"], horizontal=True,
+                       key="dp_ertrag_netto") == "netto"
+    feld = "dividenden_netto" if netto else "dividenden_brutto"
+
+    gesamt = db.ertraege_und_kosten(alle, "jahr", jahr)
+    summe = {f: sum(z[f] for z in gesamt.values()) for f in db.ERTRAG_FELDER}
+    k = st.columns(4)
+    k[0].metric("Dividenden brutto", _eur(summe["dividenden_brutto"]))
+    k[1].metric("Dividenden netto", _eur(summe["dividenden_netto"]),
+                help="Brutto minus Steuern (inkl. Quellensteuer) und Gebühren auf Dividenden.")
+    k[2].metric("Steuern gesamt", _eur(summe["steuern_dividenden"] + summe["steuern_handel"]),
+                help="Steuern auf Dividenden plus Steuern bei Kauf und Verkauf.")
+    k[3].metric("Gebühren gesamt", _eur(summe["gebuehren_dividenden"] + summe["gebuehren_handel"]),
+                help="Gebühren auf Dividenden plus Ordergebühren bei Kauf und Verkauf.")
+
+    art = "netto" if netto else "brutto"
+    if jahr is None:
+        reihe = sorted(gesamt.items())
+        _dividenden_diagramm([str(j) for j, _ in reihe], [z[feld] for _, z in reihe],
+                             f"Dividenden {art} pro Jahr")
+        st.markdown("#### Pro Jahr")
+        _ertrag_tabelle(sorted(gesamt.items(), reverse=True), "Jahr", str)
+    else:
+        monate = db.ertraege_und_kosten(alle, "monat", jahr)
+        _dividenden_diagramm(list(_MONATE), [monate.get(m, {}).get(feld, 0.0) for m in range(1, 13)],
+                             f"Dividenden {art} {jahr} pro Monat")
+        st.markdown(f"#### {jahr} pro Monat")
+        _ertrag_tabelle(sorted(monate.items()), "Monat", lambda m: _MONATE[m - 1])
+
+    st.markdown("#### Pro Wertpapier" + (f" ({jahr})" if jahr else ""))
+    je_wp = db.ertraege_und_kosten(alle, "wertpapier", jahr)
+    nur_div = st.checkbox("Nur Wertpapiere mit Dividenden", value=True, key="dp_ertrag_nur_div")
+    reihe = sorted(((k, z) for k, z in je_wp.items() if z["dividenden_brutto"] > 0 or not nur_div),
+                   key=lambda kz: -kz[1][feld])
+    if reihe:
+        _ertrag_tabelle(reihe, "Wertpapier",
+                        lambda i: f"{papiere[i]['name']} ({papiere[i]['ticker']})")
+    else:
+        st.caption("Keine Dividenden in diesem Zeitraum.")
+    st.caption("Zugeordnet wird nach Buchungsdatum. Steuern auf Dividenden enthalten die "
+               "Quellensteuer. Steuern bei Kauf/Verkauf sind meist Abgeltungsteuer auf "
+               "Verkaufsgewinne; Erstattungen, Vorabpauschale und Kontogebühren ohne Wertpapier "
+               "sind nicht enthalten.")
 
 
 # ---------------------------------------------------------------------------
@@ -462,9 +558,10 @@ def show_depot(load_stock_data):
     try:
         # Mit key und on_change="rerun" merkt sich Streamlit den gewählten Tab (nach dem
         # Speichern bleibt man im Tab) und führt nur den Inhalt des offenen Tabs aus.
-        tabs = st.tabs(["📊 Bestand", "➕ Buchung erfassen", "📒 Buchungen"],
-                       key="dp_tabs", on_change="rerun")
+        tabs = st.tabs(["📊 Bestand", "💶 Dividenden & Kosten", "➕ Buchung erfassen",
+                        "📒 Buchungen"], key="dp_tabs", on_change="rerun")
         inhalte = (lambda: _tab_bestand(conn, load_stock_data),
+                   lambda: _tab_ertraege(conn),
                    lambda: _tab_erfassen(conn),
                    lambda: _tab_buchungen(conn))
         for tab, inhalt in zip(tabs, inhalte):

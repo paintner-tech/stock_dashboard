@@ -59,6 +59,7 @@ Ein paar Einschränkungen:
 Das echte Depot mit Buchungen: **Kauf**, **Verkauf** und **Dividende**, jeweils mit Datum, Gebühren und Steuern, bei Dividenden zusätzlich mit Quellensteuer. Alle Beträge werden in Euro eingetragen, so wie sie auf der Abrechnung des Brokers stehen.
 
 - **Bestand:** Stückzahl, Einstand nach FIFO, aktueller Kurswert, Kursgewinn, realisierte Gewinne und erhaltene Dividenden je Position und für das ganze Depot.
+- **Dividenden & Kosten:** Dividenden (brutto und netto), Steuern und Gebühren pro Jahr als Diagramm und Tabelle. Mit dem Jahresfilter sieht man ein Jahr aufgeteilt nach Monat und nach Wertpapier.
 - **Buchung erfassen:** Im Feld „Wertpapier aus dem Depot oder neu suchen“ ein schon erfasstes Wertpapier wählen oder über „🔎 Neues Wertpapier suchen“ per Name, Ticker, ISIN oder WKN suchen und die Werte von der Abrechnung übernehmen. Deutsche WKN werden automatisch in die ISIN umgerechnet; ausländische Wertpapiere (z. B. irische ETFs) findet man über ISIN oder Namen. Wurde nach ISIN/WKN gesucht, werden sie gespeichert und in der Auswahlliste angezeigt. Ein Verkauf von mehr Stücken als vorhanden wird abgelehnt.
 - **Buchungen:** alle Buchungen mit Filter, zum Ändern oder Löschen.
 
@@ -74,7 +75,7 @@ python3 pp_import.py ~/Dokumente/depot.xml --pruefen  # zusätzlich Ticker bei Y
 ```
 
 - Alle Depots aus PP werden zu einem zusammengeführt, Umbuchungen zwischen ihnen fallen weg. Der Name des PP-Depots steht in der Notiz jeder Buchung.
-- Übernommen werden nur Wertpapiere, die heute noch im Bestand sind, mit allen ihren Käufen, Verkäufen und Dividenden. Komplett verkaufte Wertpapiere fehlen also danach.
+- Übernommen werden alle Wertpapiere mit allen ihren Käufen, Verkäufen und Dividenden, auch komplett verkaufte. Diese stehen im Dashboard unter „Geschlossene Positionen“ und zählen bei Dividenden, Steuern und Gebühren pro Jahr mit. Hat ein Wertpapier in PP einen negativen Bestand, wird es mit einem Hinweis weggelassen.
 - Einlieferungen zählen als Kauf, Auslieferungen als Verkauf. Kontobuchungen ohne Wertpapier (Einlagen, Entnahmen, Zinsen) werden übersprungen und in der Vorschau aufgelistet.
 - PP speichert bei Käufen den Betrag inklusive Gebühren und bei Dividenden den Nettobetrag. Das Skript rechnet das auf Kurswert bzw. Bruttodividende um. Die Steuern einer Dividende landen unter „Steuern“, weil PP die Quellensteuer nicht getrennt ausweist.
 - **Der Import ersetzt alle bisherigen Buchungen in „Mein Depot“.** Vorher legt er eine Sicherung an (`config/depot.db.vor-import-DATUM-UHRZEIT`). Ein erneuter Import bringt das Dashboard wieder auf den Stand der PP-Datei, Duplikate entstehen so nicht.
