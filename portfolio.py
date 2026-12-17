@@ -159,31 +159,37 @@ def _sidebar(portfolio):
 def _position_editor(portfolio, rows):
     """Tabelle zum Ändern von Stückzahl und Core-Einstufung (alle Positionen)."""
     names = {r["ticker"]: r["name"] for r in rows}
-    with st.expander("✏️ Positionen bearbeiten: Stückzahl, Core / Nicht-Core, löschen"):
+    with st.expander("✏️ Positionen bearbeiten: Ticker, Stückzahl, Core / Nicht-Core, löschen"):
         df = pd.DataFrame(portfolio["positions"]).rename(
             columns={"ticker": "Ticker", "shares": "Stück", "core": "Core"})
         df.insert(0, "Name", df["Ticker"].map(names).fillna(df["Ticker"]))
         df["Core"] = df["Core"].fillna(False).astype(bool)
         df["Löschen"] = False
-        st.caption("Haken bei **Core** = Basis des Depots. Nach dem Ändern auf „Speichern“ klicken.")
+        st.caption("Haken bei **Core** = Basis des Depots. Fehlen für eine Position die Kurse, "
+                   "den **Ticker** so eintragen, wie ihn Yahoo Finance kennt (z. B. BMW.DE). "
+                   "Nach dem Ändern auf „Speichern“ klicken.")
         edited = st.data_editor(
             df, hide_index=True, use_container_width=True, key="pf_editor",
             column_config={
                 "Name": st.column_config.TextColumn(disabled=True),
-                "Ticker": st.column_config.TextColumn(disabled=True),
+                "Ticker": st.column_config.TextColumn(help="Ticker bei Yahoo Finance, z. B. BMW.DE"),
                 "Stück": st.column_config.NumberColumn(min_value=0.0, step=1.0, format="%.4f"),
                 "Core": st.column_config.CheckboxColumn(help="Core-Position (Basis des Depots)"),
                 "Löschen": st.column_config.CheckboxColumn(help="Position beim Speichern entfernen"),
             },
         )
         if st.button("💾 Änderungen speichern", key="pf_save"):
-            portfolio["positions"] = [
-                {"ticker": row["Ticker"], "shares": float(row["Stück"]), "core": bool(row["Core"])}
+            positions, error = pa.edited_positions([
+                {"ticker": row["Ticker"], "shares": row["Stück"], "core": row["Core"],
+                 "delete": row["Löschen"]}
                 for _, row in edited.iterrows()
-                if not row["Löschen"] and row["Stück"] and row["Stück"] > 0
-            ]
-            pa.save_portfolio(portfolio)
-            st.rerun()
+            ])
+            if error:
+                st.error(error)
+            else:
+                portfolio["positions"] = positions
+                pa.save_portfolio(portfolio)
+                st.rerun()
 
 
 # ---------------------------------------------------------------------------
@@ -206,7 +212,8 @@ def _collect(portfolio):
             close = pd.Series(dtype=float)
             errors.append(f"{ticker}: {exc}")
         if close.empty:
-            errors.append(f"{ticker}: keine Kursdaten")
+            errors.append(f"{ticker}: keine Kursdaten. Den Ticker kannst du oben unter "
+                          "„Positionen bearbeiten“ ändern.")
         else:
             series[ticker] = close
 

@@ -19,6 +19,26 @@ def reihe(werte, start="2026-01-05"):
     return pd.Series(werte, index=pd.bdate_range(start, periods=len(werte)), dtype=float)
 
 
+class TestEditedPositions(unittest.TestCase):
+    def test_ticker_aendern_und_loeschen(self):
+        positions, error = pa.edited_positions([
+            {"ticker": " bmw.de ", "shares": 10, "core": False, "delete": False},
+            {"ticker": "EUNL.DE", "shares": 5, "core": True, "delete": True},
+            {"ticker": "SAP.DE", "shares": 0, "core": False, "delete": False},
+        ])
+        self.assertIsNone(error)
+        self.assertEqual(positions, [{"ticker": "BMW.DE", "shares": 10.0, "core": False}])
+
+    def test_doppelter_oder_leerer_ticker(self):
+        _, error = pa.edited_positions([
+            {"ticker": "BMW.DE", "shares": 1, "core": False},
+            {"ticker": "bmw.de", "shares": 2, "core": False},
+        ])
+        self.assertIn("doppelt", error)
+        _, error = pa.edited_positions([{"ticker": None, "shares": 1, "core": False}])
+        self.assertIn("leer", error)
+
+
 class TestScaleToReference(unittest.TestCase):
     def test_start_auf_depotwert(self):
         depot = reihe([10000, 10500, 11000])

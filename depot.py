@@ -12,6 +12,7 @@ import streamlit as st
 import yfinance as yf
 
 import depot_db as db
+import pp_import
 from depot_db import DIVIDENDE, KAUF, VERKAUF, BuchungsFehler
 from ticker_search import ist_wkn, kennungen_aus_suchbegriff, wkn_zu_isin
 
@@ -89,7 +90,9 @@ def _tab_bestand(conn, load_stock_data):
 
     if ohne_kurs:
         st.warning("Kein aktueller Kurs in EUR für: " + ", ".join(ohne_kurs) +
-                   ". Kurswert und Gewinn dieser Positionen fehlen in den Summen.")
+                   ". Kurswert und Gewinn dieser Positionen fehlen in den Summen. "
+                   "Den Ticker kannst du unter „✏️ Ticker ändern“ korrigieren.")
+    _ticker_aendern(conn, papiere, positionen, ohne_kurs, load_stock_data)
 
     einstand = sum(z["einstand"] for z in offen)
     kurswert = sum(z["kurswert"] for z in offen if z["kurswert"] is not None)
@@ -160,6 +163,50 @@ def _tab_bestand(conn, load_stock_data):
     st.caption("Einstand = Kurswert der noch gehaltenen Stücke plus anteilige Kaufgebühren, "
                "nach FIFO (zuerst gekaufte Stücke werden zuerst verkauft). Kurse von Yahoo "
                "Finance, tagesgenau in EUR umgerechnet.")
+
+
+def _ticker_aendern(conn, papiere, positionen, ohne_kurs, load_stock_data):
+    """Ticker eines Wertpapiers korrigieren, z. B. wenn Yahoo keinen Kurs liefert."""
+    # Wertpapiere ohne Kurs zuerst, dann offene, dann verkaufte
+    def rang(wp_id):
+        w = papiere[wp_id]
+        offen = positionen.get(wp_id, {}).get("stueck", 0) > 0
+        return (w["ticker"] not in ohne_kurs, not offen, w["name"].lower())
+
+    ids = sorted(papiere, key=rang)
+    with st.expander("✏️ Ticker ändern", expanded=False):
+        st.caption("Für Kurse braucht das Dashboard den Ticker, wie ihn Yahoo Finance kennt, "
+                   "z. B. BMW.DE (Xetra) oder AIR.PA (Paris). Nachschlagen lässt er sich auf "
+                   "finance.yahoo.com über Name oder ISIN. Die Buchungen bleiben erhalten, und "
+                   "ein späterer Import aus Portfolio Performance übernimmt den neuen Ticker.")
+        with st.form("dp_ticker_form", border=False):
+            c = st.columns([3, 2, 1], vertical_alignment="bottom")
+            wp_id = c[0].selectbox("Wertpapier", ids, format_func=lambda i: _wertpapier_label(papiere[i]),
+                                   key="dp_ticker_wp")
+            neu = c[1].text_input("Neuer Ticker", key="dp_ticker_neu", placeholder="z. B. BMW.DE")
+            speichern = c[2].form_submit_button("💾 Ändern", width="stretch")
+        if not speichern:
+            return
+        w = papiere[wp_id]
+        try:
+            alt = db.ticker_aendern(conn, wp_id, neu)
+        except BuchungsFehler as exc:
+            st.error(str(exc))
+            return
+        neu = neu.strip().upper()
+        if alt == neu:
+            st.info("Der Ticker ist unverändert.")
+            return
+        try:
+            pp_import.zuordnung_merken(w.get("isin"), alt, neu)
+            gemerkt = ""
+        except (OSError, ValueError) as exc:
+            gemerkt = f" Für künftige Importe konnte er nicht gespeichert werden: {exc}"
+        kurs = _aktueller_kurs(neu, load_stock_data)
+        hinweis = (f" Aktueller Kurs: {_eur(kurs)}." if kurs is not None else
+                   " Achtung: Auch für diesen Ticker liefert Yahoo keinen Kurs in EUR.")
+        _merke_meldung(f"Ticker von {w['name']} geändert: {alt} → {neu}.{hinweis}{gemerkt}")
+        st.rerun()
 
 
 # ---------------------------------------------------------------------------

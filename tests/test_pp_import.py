@@ -4,6 +4,7 @@ Aufruf aus dem Projektverzeichnis:
     python3 -m unittest discover -s tests
 """
 
+import json
 import os
 import sys
 import tempfile
@@ -235,6 +236,20 @@ class PPImportTestCase(unittest.TestCase):
         self.assertTrue(any("negativem Bestand" in g for g in d["weggelassen"]))
         self.assertNotIn("wp-weg", d["wertpapiere"])
         self.assertEqual(d["weggelassen"]["Wertpapier mit negativem Bestand"], 3)
+
+    def test_zuordnung_ueber_pp_ticker(self):
+        d = self.daten({"vwrl.as": "VWRL.DE"})
+        self.assertEqual(d["wertpapiere"]["wp-etf"]["ticker"], "VWRL.DE")
+
+    def test_zuordnung_merken(self):
+        datei = Path(self.tmp.name) / "config" / "pp_ticker.json"
+        pp.zuordnung_merken("NL0000235190", "AIR.DE", "air.pa", datei)
+        pp.zuordnung_merken(None, "BMW.DE", "BMW.F", datei)
+        pp.zuordnung_merken(None, "BMW.F", "BMW.DE2", datei)  # zweite Änderung biegt um
+        gespeichert = json.loads(datei.read_text(encoding="utf-8"))
+        self.assertEqual(gespeichert, {"NL0000235190": "AIR.PA", "BMW.DE": "BMW.DE2"})
+        d = self.daten(gespeichert)
+        self.assertEqual(d["wertpapiere"]["wp-airbus"]["ticker"], "AIR.PA")
 
     def test_zuordnung_hat_vorrang(self):
         d = self.daten({"nl0000235190": "air.pa"})

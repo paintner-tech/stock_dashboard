@@ -147,6 +147,28 @@ def wertpapiere(conn):
     return [dict(r) for r in conn.execute("SELECT * FROM wertpapiere ORDER BY name")]
 
 
+def ticker_aendern(conn, wertpapier_id, neuer_ticker):
+    """Ändert den Ticker eines Wertpapiers. Gibt den alten Ticker zurück.
+
+    Buchungen hängen an der id des Wertpapiers und bleiben erhalten.
+    """
+    neuer_ticker = str(neuer_ticker or "").strip().upper()
+    if not neuer_ticker:
+        raise BuchungsFehler("Ticker fehlt.")
+    row = conn.execute("SELECT ticker FROM wertpapiere WHERE id = ?", (wertpapier_id,)).fetchone()
+    if row is None:
+        raise BuchungsFehler(f"Wertpapier {wertpapier_id} gibt es nicht.")
+    if row["ticker"] == neuer_ticker:
+        return row["ticker"]
+    anderes = conn.execute("SELECT name FROM wertpapiere WHERE ticker = ? AND id <> ?",
+                           (neuer_ticker, wertpapier_id)).fetchone()
+    if anderes:
+        raise BuchungsFehler(f"Den Ticker {neuer_ticker} hat schon „{anderes['name']}“.")
+    with conn:
+        conn.execute("UPDATE wertpapiere SET ticker = ? WHERE id = ?", (neuer_ticker, wertpapier_id))
+    return row["ticker"]
+
+
 def wertpapier_loeschen(conn, wertpapier_id):
     """Löscht ein Wertpapier. Nur möglich, wenn es keine Buchungen mehr hat."""
     anzahl = conn.execute("SELECT COUNT(*) FROM buchungen WHERE wertpapier_id = ?",
