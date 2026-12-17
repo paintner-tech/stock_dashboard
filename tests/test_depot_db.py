@@ -109,6 +109,21 @@ class TestWertpapiere(DepotTestCase):
         self.assertEqual(db.wertpapiere(self.conn), [])
 
 
+class TestTickerAendern(DepotTestCase):
+    def test_ticker_aendern_behaelt_buchungen(self):
+        self.kauf("2024-01-02", 1, 100)
+        alt = db.ticker_aendern(self.conn, self.wp, " nvd.de ")
+        self.assertEqual(alt, "NVDA")
+        self.assertEqual([b["ticker"] for b in db.buchungen(self.conn)], ["NVD.DE"])
+
+    def test_ticker_schon_vergeben(self):
+        db.wertpapier_anlegen(self.conn, "AAPL", "Apple")
+        with self.assertRaises(BuchungsFehler):
+            db.ticker_aendern(self.conn, self.wp, "aapl")
+        with self.assertRaises(BuchungsFehler):
+            db.ticker_aendern(self.conn, self.wp, "  ")
+
+
 class TestBuchungen(DepotTestCase):
     def test_verkauf_ueber_bestand_abgelehnt(self):
         self.kauf("2026-01-05", 10, 1000)

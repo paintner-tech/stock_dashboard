@@ -33,7 +33,7 @@ Im Tab **Vergleich & Rangliste** stehen alle Aktien eines Dashboards nebeneinand
 
 ### Mein Portfolio
 
-Hier trage ich meine Aktien und ETFs mit Stückzahl ein. Jede Position ist außerdem als **Core** (die langfristige Basis, z. B. ein Welt-ETF) oder **Nicht-Core** (Beimischungen, z. B. Einzelaktien) eingestuft. Neue ETFs sind standardmäßig Core, Aktien Nicht-Core; ändern lässt sich das beim Hinzufügen oder später in der Tabelle „Positionen bearbeiten“ oben im Portfolio.
+Hier trage ich meine Aktien und ETFs mit Stückzahl ein. Jede Position ist außerdem als **Core** (die langfristige Basis, z. B. ein Welt-ETF) oder **Nicht-Core** (Beimischungen, z. B. Einzelaktien) eingestuft. Neue ETFs sind standardmäßig Core, Aktien Nicht-Core; ändern lässt sich das beim Hinzufügen oder später in der Tabelle „Positionen bearbeiten“ oben im Portfolio. Dort lässt sich auch der Ticker korrigieren, falls Yahoo für eine Position keine Kurse liefert.
 
 Über den Tabs wählt man, ob alles, nur Core oder nur Nicht-Core ausgewertet wird. Die Anteile beziehen sich dann auf die gewählte Gruppe. Daneben stellt man den Zeitraum ein: per Schnellauswahl (1M bis 5J, Max = 10 Jahre) oder frei über einen Datums-Slider. Alle Tabs rechnen mit diesem Zeitraum.
 
@@ -79,7 +79,8 @@ python3 pp_import.py ~/Dokumente/depot.xml --pruefen  # zusätzlich Ticker bei Y
 - Einlieferungen zählen als Kauf, Auslieferungen als Verkauf. Kontobuchungen ohne Wertpapier (Einlagen, Entnahmen, Zinsen) werden übersprungen und in der Vorschau aufgelistet.
 - PP speichert bei Käufen den Betrag inklusive Gebühren und bei Dividenden den Nettobetrag. Das Skript rechnet das auf Kurswert bzw. Bruttodividende um. Die Steuern einer Dividende landen unter „Steuern“, weil PP die Quellensteuer nicht getrennt ausweist.
 - **Der Import ersetzt alle bisherigen Buchungen in „Mein Depot“.** Vorher legt er eine Sicherung an (`config/depot.db.vor-import-DATUM-UHRZEIT`). Ein erneuter Import bringt das Dashboard wieder auf den Stand der PP-Datei, Duplikate entstehen so nicht.
-- Als Ticker dient das Ticker-Symbol aus PP. Mit `--pruefen` wird es bei Yahoo nachgeschlagen und notfalls über die ISIN ersetzt. Eigene Zuordnungen kommen in `config/pp_ticker.json`, z. B. `{"NL0000235190": "AIR.DE"}`. Sie haben immer Vorrang.
+- Als Ticker dient das Ticker-Symbol aus PP. Mit `--pruefen` wird es bei Yahoo nachgeschlagen und notfalls über die ISIN ersetzt. Eigene Zuordnungen kommen in `config/pp_ticker.json`, z. B. `{"NL0000235190": "AIR.DE"}` (Schlüssel ist die ISIN oder, wenn PP keine kennt, der Ticker aus PP). Sie haben immer Vorrang.
+- Liefert Yahoo für ein Wertpapier keinen Kurs, lässt sich der Ticker in „Mein Depot“ im Tab **Bestand** unter „✏️ Ticker ändern“ korrigieren. Die Buchungen bleiben erhalten, und die Änderung wird automatisch in `config/pp_ticker.json` eingetragen, sodass ein späterer Import sie nicht überschreibt.
 - Nur Buchungen in EUR werden übernommen; ist eine in einer anderen Währung, bricht das Skript mit einer Meldung ab.
 
 **Datenschutz und Sicherung:** Die Buchungen liegen nur lokal in der SQLite-Datenbank `config/depot.db`, die ebenfalls in der `.gitignore` steht. Zum Sichern genügt es, diese Datei zu kopieren, am besten regelmäßig (z. B. per Cronjob).

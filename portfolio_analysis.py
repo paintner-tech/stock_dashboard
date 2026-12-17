@@ -136,6 +136,33 @@ def add_position(portfolio, ticker, shares, core=None):
     return True
 
 
+def edited_positions(rows):
+    """Positionen aus der Bearbeiten-Tabelle; Ticker werden bereinigt.
+
+    rows: Liste von dicts mit ticker, shares, core, delete.
+    Gelöschte Positionen und solche mit Stückzahl 0 fallen weg.
+    Rückgabe: (positionen, fehler); fehler ist None oder eine Meldung, z. B.
+    bei leerem oder doppeltem Ticker. Dann wird nichts gespeichert.
+    """
+    positions, seen = [], set()
+    for row in rows:
+        if row.get("delete"):
+            continue
+        shares = _number(row.get("shares"))
+        if shares is None or shares <= 0:
+            continue
+        ticker = row.get("ticker")
+        ticker = ticker.strip().upper() if isinstance(ticker, str) else ""
+        if not ticker:
+            return None, "Ein Ticker ist leer. Bitte ausfüllen oder die Position löschen."
+        if ticker in seen:
+            return None, (f"Der Ticker {ticker} steht doppelt in der Tabelle. Bitte die "
+                          "Stückzahl bei einer Position eintragen und die andere löschen.")
+        seen.add(ticker)
+        positions.append({"ticker": ticker, "shares": shares, "core": bool(row.get("core"))})
+    return positions, None
+
+
 def default_core(info):
     """Vorbelegung nach dem Core-Satellite-Ansatz: ETFs Core, Aktien nicht."""
     return is_etf(info)

@@ -23,8 +23,9 @@ kennt das Dashboard nicht, sie werden übersprungen und am Ende aufgelistet.
 
 Ticker: Genommen wird das Ticker-Symbol aus PP. Mit --pruefen wird jeder Ticker
 bei Yahoo nachgeschlagen; passt er nicht, wird über die ISIN gesucht. Eigene
-Zuordnungen stehen in config/pp_ticker.json, z. B. {"NL0000235190": "AIR.DE"}.
-Sie haben immer Vorrang.
+Zuordnungen stehen in config/pp_ticker.json, z. B. {"NL0000235190": "AIR.DE"}
+(Schlüssel ISIN oder, ohne ISIN, der Ticker aus PP). Sie haben immer Vorrang.
+Ändert man einen Ticker in "Mein Depot", wird er dort automatisch eingetragen.
 """
 
 import argparse
@@ -257,7 +258,8 @@ def umsetzen(pp, zuordnung=None):
         if uuid not in mit_buchungen:
             continue
         verkauft = stueck <= db.EPS
-        ticker = zuordnung.get((wp["isin"] or "").upper()) or wp["ticker"]
+        ticker = (zuordnung.get((wp["isin"] or "").upper())
+                  or zuordnung.get((wp["ticker"] or "").upper()) or wp["ticker"])
         if not ticker and verkauft:
             # Ohne Bestand braucht es keinen Kurs; die ISIN reicht als Kennung
             ticker = wp["isin"] or wp["name"][:20]
@@ -313,6 +315,31 @@ def umsetzen(pp, zuordnung=None):
     ergebnis.sort(key=lambda b: (b["datum"], db._ART_REIHENFOLGE[b["art"]]))
     return {"wertpapiere": behalten, "buchungen": ergebnis, "weggelassen": weggelassen,
             "fehler": fehler}
+
+
+def zuordnung_merken(isin, alter_ticker, neuer_ticker, pfad=ZUORDNUNG_DATEI):
+    """Merkt sich einen im Dashboard geänderten Ticker für künftige Importe.
+
+    Schlüssel ist die ISIN, ohne ISIN der alte Ticker (so wie er aus PP kommt).
+    Zeigt schon ein Eintrag auf den alten Ticker, wird er umgebogen, damit auch
+    eine zweite Änderung beim nächsten Import ankommt.
+    """
+    pfad = Path(pfad)
+    daten = json.loads(pfad.read_text(encoding="utf-8")) if pfad.exists() else {}
+    alter_ticker = (alter_ticker or "").upper()
+    neuer_ticker = neuer_ticker.upper()
+    umgebogen = False
+    for schluessel, wert in daten.items():
+        if str(wert).upper() == alter_ticker:
+            daten[schluessel] = neuer_ticker
+            umgebogen = True
+    if isin:
+        daten[isin.upper()] = neuer_ticker
+    elif not umgebogen:
+        daten[alter_ticker] = neuer_ticker
+    pfad.parent.mkdir(parents=True, exist_ok=True)
+    pfad.write_text(json.dumps(daten, indent=2, ensure_ascii=False, sort_keys=True) + "\n",
+                    encoding="utf-8")
 
 
 def ticker_pruefen(wertpapiere, suche=None):
