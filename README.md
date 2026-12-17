@@ -64,6 +64,23 @@ Das echte Depot mit Buchungen: **Kauf**, **Verkauf** und **Dividende**, jeweils 
 
 Verkaufte Wertpapiere bleiben mit ihren Dividenden und Gewinnen erhalten. Unterschied zu „Mein Portfolio“: Dort pflegt man nur die heutige Stückzahl, hier jede einzelne Buchung.
 
+#### Buchungen aus Portfolio Performance übernehmen
+
+Wer seine Buchungen in [Portfolio Performance](https://www.portfolio-performance.info) (PP) pflegt, kann sie mit `pp_import.py` übernehmen, statt sie abzutippen. Dazu die Datei in PP als XML speichern (*Datei > Speichern unter > XML*, ohne Verschlüsselung) und dann:
+
+```bash
+python3 pp_import.py ~/Dokumente/depot.xml            # Vorschau, dann Rückfrage
+python3 pp_import.py ~/Dokumente/depot.xml --pruefen  # zusätzlich Ticker bei Yahoo prüfen
+```
+
+- Alle Depots aus PP werden zu einem zusammengeführt, Umbuchungen zwischen ihnen fallen weg. Der Name des PP-Depots steht in der Notiz jeder Buchung.
+- Übernommen werden nur Wertpapiere, die heute noch im Bestand sind, mit allen ihren Käufen, Verkäufen und Dividenden. Komplett verkaufte Wertpapiere fehlen also danach.
+- Einlieferungen zählen als Kauf, Auslieferungen als Verkauf. Kontobuchungen ohne Wertpapier (Einlagen, Entnahmen, Zinsen) werden übersprungen und in der Vorschau aufgelistet.
+- PP speichert bei Käufen den Betrag inklusive Gebühren und bei Dividenden den Nettobetrag. Das Skript rechnet das auf Kurswert bzw. Bruttodividende um. Die Steuern einer Dividende landen unter „Steuern“, weil PP die Quellensteuer nicht getrennt ausweist.
+- **Der Import ersetzt alle bisherigen Buchungen in „Mein Depot“.** Vorher legt er eine Sicherung an (`config/depot.db.vor-import-DATUM-UHRZEIT`). Ein erneuter Import bringt das Dashboard wieder auf den Stand der PP-Datei, Duplikate entstehen so nicht.
+- Als Ticker dient das Ticker-Symbol aus PP. Mit `--pruefen` wird es bei Yahoo nachgeschlagen und notfalls über die ISIN ersetzt. Eigene Zuordnungen kommen in `config/pp_ticker.json`, z. B. `{"NL0000235190": "AIR.DE"}`. Sie haben immer Vorrang.
+- Nur Buchungen in EUR werden übernommen; ist eine in einer anderen Währung, bricht das Skript mit einer Meldung ab.
+
 **Datenschutz und Sicherung:** Die Buchungen liegen nur lokal in der SQLite-Datenbank `config/depot.db`, die ebenfalls in der `.gitignore` steht. Zum Sichern genügt es, diese Datei zu kopieren, am besten regelmäßig (z. B. per Cronjob).
 
 ## Installation
@@ -141,6 +158,7 @@ python3 -m unittest discover -s tests
 | `portfolio_analysis.py` | Berechnungen fürs Portfolio |
 | `depot.py` | Oberfläche der Depot-Ansicht |
 | `depot_db.py` | Datenbank (SQLite) und Berechnungen fürs Depot |
+| `pp_import.py` | Übernahme der Buchungen aus Portfolio Performance |
 | `comparison.py` | Vergleich & Rangliste (Watchlist und Portfolio) |
 | `fx.py` | tagesgenaue Umrechnung in EUR für die Watchlists |
 | `tests/` | Unittests |

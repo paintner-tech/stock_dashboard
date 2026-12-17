@@ -17,3 +17,7 @@ build/
 config/portfolio.json
 config/depot.db
 config/depot.db-journal
+
+# Import aus Portfolio Performance (Sicherungen und eigene Ticker-Zuordnung)
+config/depot.db.vor-import-*
+config/pp_ticker.json
