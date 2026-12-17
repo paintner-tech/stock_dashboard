@@ -9,8 +9,9 @@ Das Skript
 
   * führt alle Depots aus PP zu einem Depot zusammen; Umbuchungen zwischen den
     PP-Depots werden weggelassen, weil sie am Gesamtbestand nichts ändern,
-  * übernimmt nur Wertpapiere, die heute noch im Bestand sind (Bestand > 0),
-    mit allen ihren Käufen, Verkäufen und Dividenden,
+  * übernimmt alle Wertpapiere mit allen ihren Käufen, Verkäufen und
+    Dividenden, auch komplett verkaufte (sie erscheinen im Dashboard unter
+    "Geschlossene Positionen"),
   * zeigt zuerst eine Vorschau und schreibt erst nach Bestätigung,
   * sichert vorher die Datenbank (config/depot.db.vor-import-DATUM-UHRZEIT),
   * ersetzt alle bisherigen Buchungen in "Mein Depot" durch die aus PP.
@@ -234,7 +235,8 @@ def umsetzen(pp, zuordnung=None):
     """Macht aus den PP-Daten Dashboard-Buchungen.
 
     Rückgabe: dict mit
-      wertpapiere: uuid -> {ticker, name, isin, wkn, typ, bestand}  (nur Bestand > 0)
+      wertpapiere: uuid -> {ticker, name, isin, wkn, typ, bestand}
+                   (Bestand > 0 und komplett verkaufte mit Buchungen)
       buchungen:   Liste für depot_db.buchung_anlegen (mit Schlüssel "wertpapier")
       weggelassen: Counter mit Gründen
       fehler:      Liste von Meldungen, die einen Import verhindern
@@ -244,20 +246,26 @@ def umsetzen(pp, zuordnung=None):
     weggelassen = Counter()
     fehler = []
 
+    mit_buchungen = {b["wertpapier"] for b in pp["buchungen"] if b["pp_art"] not in _UMBUCHUNG}
     behalten = {}
     for uuid, wp in pp["wertpapiere"].items():
         stueck = bestand.get(uuid, 0.0)
         if stueck < -db.EPS:
             weggelassen[f"Wertpapier mit negativem Bestand in PP: {wp['name']} "
                         f"({stueck:g} Stück), bitte in PP prüfen"] += 1
-        if stueck <= db.EPS:
             continue
+        if uuid not in mit_buchungen:
+            continue
+        verkauft = stueck <= db.EPS
         ticker = zuordnung.get((wp["isin"] or "").upper()) or wp["ticker"]
+        if not ticker and verkauft:
+            # Ohne Bestand braucht es keinen Kurs; die ISIN reicht als Kennung
+            ticker = wp["isin"] or wp["name"][:20]
         if not ticker:
             fehler.append(f"Kein Ticker für {wp['name']} (ISIN {wp['isin'] or '-'}). "
                           f"Bitte in {ZUORDNUNG_DATEI.name} eintragen.")
             continue
-        behalten[uuid] = {**wp, "ticker": ticker.upper(), "bestand": stueck,
+        behalten[uuid] = {**wp, "ticker": ticker.upper(), "bestand": 0.0 if verkauft else stueck,
                           "typ": "ETF" if _ETF_WOERTER.search(wp["name"].upper()) else "Aktie"}
 
     ergebnis = []
@@ -269,7 +277,7 @@ def umsetzen(pp, zuordnung=None):
                 weggelassen["davon mit Gebühren/Steuern (nicht übernommen)"] += 1
             continue
         if b["wertpapier"] not in behalten:
-            weggelassen["Wertpapier ohne Bestand"] += 1
+            weggelassen["Wertpapier mit negativem Bestand"] += 1
             continue
         if b["waehrung"] != "EUR":
             fehler.append(f"{_PP_ARTEN_DE.get(art, art)} vom {b['datum']} "
@@ -317,6 +325,8 @@ def ticker_pruefen(wertpapiere, suche=None):
         from ticker_search import search_ticker_suggestions as suche
     hinweise = []
     for wp in wertpapiere.values():
+        if wp["bestand"] <= db.EPS:
+            continue  # verkauft: kein Kurs nötig
         treffer = suche(wp["ticker"])
         if any(t["symbol"].upper() == wp["ticker"] for t in treffer):
             continue
@@ -401,10 +411,15 @@ def sichern(db_pfad):
 # ---------------------------------------------------------------------------
 
 def vorschau(daten, alt_buchungen, alt_wertpapiere):
+    alle = sorted(daten["wertpapiere"].values(), key=lambda w: w["name"].lower())
     zeilen = ["", "Wertpapiere im Bestand:"]
-    for wp in sorted(daten["wertpapiere"].values(), key=lambda w: w["name"].lower()):
+    for wp in (w for w in alle if w["bestand"] > db.EPS):
         stueck = f"{wp['bestand']:.4f}".replace(".", ",")
         zeilen.append(f"  {wp['name'][:40]:<40} {wp['ticker']:<12} {wp['typ']:<6} {stueck:>12} Stück")
+    verkauft = [w for w in alle if w["bestand"] <= db.EPS]
+    if verkauft:
+        zeilen += ["", f"Komplett verkauft ({len(verkauft)}, mit Käufen, Verkäufen und Dividenden):"]
+        zeilen += [f"  {wp['name'][:40]:<40} {wp['ticker']:<12}" for wp in verkauft]
     arten = Counter(b["art"] for b in daten["buchungen"])
     zeilen += ["", f"Zu übernehmen: {len(daten['buchungen'])} Buchungen "
                f"({arten[db.KAUF]} Käufe, {arten[db.VERKAUF]} Verkäufe, "

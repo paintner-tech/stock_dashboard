@@ -237,7 +237,22 @@ Ein Verkauf ist nur möglich, wenn zu seinem Datum genug Stücke im Bestand sind
 
 Beispiel: Kauf 10 Stück für 1.000 € und 10 Stück für 2.000 €, dann Verkauf von 15 Stück für 3.000 € mit 10 € Gebühren. Verkauft werden 10 Stück aus dem ersten Kauf (1.000 €) und 5 aus dem zweiten (1.000 €). Realisierter Gewinn: 3.000 € − 10 € − 2.000 € = 990 €. Im Bestand bleiben 5 Stück mit 1.000 € Einstand.
 
-### 5.3 Speicherung
+### 5.3 Dividenden & Kosten pro Jahr
+
+Der Tab **💶 Dividenden & Kosten** summiert die Buchungen nach Buchungsjahr. „Alle Jahre“ zeigt ein Balkendiagramm der Dividenden pro Jahr und eine Jahrestabelle; bei einem einzelnen Jahr gibt es das Diagramm und die Tabelle pro Monat. Darunter steht immer die Aufteilung pro Wertpapier, auch für verkaufte Wertpapiere. Das Diagramm lässt sich zwischen netto und brutto umschalten.
+
+| Spalte | Inhalt |
+| --- | --- |
+| Div. brutto | Bruttodividenden |
+| Steuern Div. | Steuern und Quellensteuer auf Dividenden |
+| Gebühren Div. | Gebühren auf Dividenden |
+| Div. netto | Brutto − Steuern Div. − Gebühren Div. |
+| Gebühren Handel | Ordergebühren bei Kauf und Verkauf |
+| Steuern Handel | Steuern bei Kauf und Verkauf, meist Abgeltungsteuer auf Verkaufsgewinne |
+
+Kontobuchungen ohne Wertpapier (z. B. Depotgebühren, Vorabpauschale, Steuererstattungen) kennt das Dashboard nicht, sie fehlen in diesen Summen.
+
+### 5.4 Speicherung
 
 Die Daten liegen in der SQLite-Datenbank `config/depot.db` (nur lokal, nicht in Git). Wertpapiere bleiben erhalten, auch wenn alle Stücke verkauft sind, damit ihre Dividenden und Gewinne erhalten bleiben. Ein Wertpapier lässt sich erst löschen, wenn es keine Buchungen mehr hat.
 
