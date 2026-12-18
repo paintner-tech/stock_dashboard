@@ -506,7 +506,8 @@ def _buchungsfelder(art, prefix, vorgabe=None, bestand=None):
     """Zeichnet die Eingabefelder und gibt die Werte als dict zurück.
 
     vorgabe: vorhandene Buchung (Bearbeiten) oder None (neue Buchung).
-    bestand: aktueller Bestand, wird bei einer neuen Dividende als Stückzahl vorgeschlagen.
+    bestand: aktueller Bestand. Bei einer neuen Dividende als Stückzahl vorgeschlagen,
+             bei einem Verkauf Vorschlag und Obergrenze der Stückzahl.
     """
     v = vorgabe or {}
     prefix = f"{prefix}_{art}"  # eigene Felder je Buchungsart, nichts wird übernommen
@@ -545,7 +546,13 @@ def _buchungsfelder(art, prefix, vorgabe=None, bestand=None):
             st.caption("Netto eintragen → Steuern = Brutto − Netto − Quellensteuer − Gebühren. "
                        "Steuern eintragen → Netto wird berechnet.")
     else:
-        stueck = _zahl(c[1], "Stück", f"{prefix}_stueck", v.get("stueck"), step=1.0, format="%.6f")
+        if art == VERKAUF and bestand is not None:
+            # Höchstens so viele Stücke, wie im Bestand sind; neu vorbelegt mit dem ganzen Bestand
+            stueck = _zahl(c[1], "Stück", f"{prefix}_stueck", v.get("stueck") if vorgabe else bestand,
+                           max_value=float(bestand), step=1.0, format="%.6f",
+                           help=f"Verkaufbar: {bestand:g} Stück".replace(".", ","))
+        else:
+            stueck = _zahl(c[1], "Stück", f"{prefix}_stueck", v.get("stueck"), step=1.0, format="%.6f")
         betrag = _zahl(c[2], "Kurswert €", f"{prefix}_betrag", v.get("betrag"), step=10.0,
                        format="%.2f", help="Stück × Kurs laut Abrechnung, ohne Gebühren und Steuern.")
         c = st.columns(3)
@@ -684,6 +691,8 @@ def _tab_erfassen(conn):
         bestand = positionen.get(auswahl, {}).get("stueck", 0)
         st.caption(f"Aktueller Bestand: {bestand:g} Stück".replace(".", ","))
 
+    if neu is None:
+        prefix = f"{prefix}_wp{auswahl}"  # andere Aktie gewählt: Felder neu vorbelegen
     werte = _buchungsfelder(art, prefix, bestand=None if neu else positionen.get(auswahl, {}).get("stueck"))
     if st.button(f"💾 {art} speichern", type="primary", key=f"{prefix}_speichern"):
         try:
@@ -754,7 +763,12 @@ def _tab_buchungen(conn):
     bid = st.selectbox("Buchung", list(labels), format_func=labels.get, key="dp_edit_wahl")
     b = next(x for x in liste if x["id"] == bid)
     prefix = f"dp_edit_{bid}_{_nonce('edit')}"
-    werte = _buchungsfelder(b["art"], prefix, vorgabe=b)
+    bestand = None
+    if b["art"] == VERKAUF:
+        # Obergrenze: heutiger Bestand plus die Stücke dieses Verkaufs
+        bestand = (db.positionen_berechnen(alle).get(b["wertpapier_id"], {}).get("stueck", 0)
+                   + b["stueck"])
+    werte = _buchungsfelder(b["art"], prefix, vorgabe=b, bestand=bestand)
 
     c = st.columns([1, 1, 2])
     if c[0].button("💾 Änderungen speichern", key=f"{prefix}_speichern"):
