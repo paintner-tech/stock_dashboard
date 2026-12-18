@@ -67,9 +67,15 @@ Das echte Depot mit Buchungen: **Kauf**, **Verkauf** und **Dividende**, jeweils 
 - **Sparpläne:** Wertpapier, Sparrate, Gebühren, Ausführungstag im Monat (z. B. 1. oder 23.), Intervall (monatlich bis jährlich), Start und optional Ende. Fällige Ausführungen erscheinen im Tab **🔁 Sparpläne** (oben in der Depot-Ansicht steht ein Hinweis) mit Datum, Kurs und Stückzahl, vorbelegt mit dem Yahoo-Schlusskurs des Ausführungstages. Nach dem Abgleich mit der Abrechnung bucht ein Klick den Kauf (Notiz „Sparplan“); schon anders erfasste Termine lassen sich überspringen. Sparpläne lassen sich pausieren (Termine in der Pause werden nicht nachgeholt) und bleiben bei einem Import aus Portfolio Performance erhalten.
 - **Dividenden & Kosten:** Dividenden (brutto und netto), Steuern und Gebühren pro Jahr als Diagramm und Tabelle. Mit dem Jahresfilter sieht man ein Jahr aufgeteilt nach Monat und nach Wertpapier.
 - **Buchung erfassen:** Im Feld „Wertpapier aus dem Depot oder neu suchen“ ein schon erfasstes Wertpapier wählen oder über „🔎 Neues Wertpapier suchen“ per Name, Ticker, ISIN oder WKN suchen und die Werte von der Abrechnung übernehmen. Deutsche WKN werden automatisch in die ISIN umgerechnet; ausländische Wertpapiere (z. B. irische ETFs) findet man über ISIN oder Namen. Wurde nach ISIN/WKN gesucht, werden sie gespeichert und in der Auswahlliste angezeigt. Bei Kauf und Verkauf trägt man Stück und **Kurs je Stück** ein, der **Kurswert gesamt** wird ausgerechnet (weicht die Abrechnung um Cents ab, lässt er sich überschreiben). Beim Verkauf ist das Feld Stück mit dem Bestand vorbelegt; mehr Stücke als vorhanden lassen sich nicht verkaufen.
-- **Buchungen:** alle Buchungen mit Filter, nach Buchungsdatum oder „zuletzt erfasst zuerst“ sortiert, zum Ändern oder Löschen.
+- **Buchungen:** alle Buchungen mit Filter, nach Buchungsdatum oder „zuletzt erfasst zuerst“ sortiert. Eine Zeile anklicken (oder die Buchung im Auswahlfeld wählen), dann ändern oder löschen; Löschen fragt noch einmal nach.
 
 Verkaufte Wertpapiere bleiben mit ihren Dividenden und Gewinnen erhalten. Unterschied zu „Mein Portfolio“: Dort pflegt man nur die heutige Stückzahl, hier jede einzelne Buchung.
+
+**Kurse:** Die Tageskurse werden in `config/depot.db` zwischengespeichert. Beim Öffnen holt das Dashboard nur fehlende und neue Tage von Yahoo Finance, für alle Wertpapiere gleichzeitig. Wie lange gespeicherte Kurse gelten, steht unter **⚙️ Einstellungen** (Standard 60 Minuten); der Knopf **🔄 Kurse neu laden** im Bestand holt sie sofort. Verwendet werden Schlusskurse ohne Dividendenbereinigung (Dividenden sind eigene Buchungen), Splits sind eingerechnet. Rechnet Yahoo nach einem Split die Vergangenheit um, wird der ganze Verlauf neu geladen.
+
+### Einstellungen
+
+Die Ansicht **⚙️ Einstellungen** sammelt Einstellungen, die in der Tabelle `einstellungen` von `config/depot.db` gespeichert werden (nur Werte, die vom Standard abweichen). Zurzeit: wie lange Kurse im Depot gelten, bevor sie neu geholt werden. Dort lässt sich auch der Kurs-Speicher neu laden oder leeren. Eine neue Einstellung braucht nur einen Eintrag in `EINSTELLUNGEN` in `einstellungen.py`; das Eingabefeld entsteht dann automatisch.
 
 #### Buchungen aus Portfolio Performance übernehmen
 
@@ -167,6 +173,8 @@ python3 -m unittest discover -s tests
 | `depot.py` | Oberfläche der Depot-Ansicht |
 | `depot_db.py` | Datenbank (SQLite) und Berechnungen fürs Depot |
 | `depot_analyse.py` | Interner Zinsfuß, Performance (TWR) und Drawdown fürs Depot |
+| `kurs_cache.py` | Gespeicherte Tageskurse fürs Depot, paralleler Abruf von Yahoo |
+| `einstellungen.py`, `einstellungen_ansicht.py` | Einstellungen (Datenbank) und ihre Ansicht |
 | `pp_import.py` | Übernahme der Buchungen aus Portfolio Performance |
 | `comparison.py` | Vergleich & Rangliste (Watchlist und Portfolio) |
 | `fx.py` | tagesgenaue Umrechnung in EUR für die Watchlists |
