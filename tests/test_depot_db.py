@@ -256,3 +256,99 @@ class TestErtraegeUndKosten(DepotTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDividendeAufteilen(unittest.TestCase):
+    def test_netto_ergibt_steuern(self):
+        self.assertEqual(db.dividende_aufteilen(100, netto=60, quellensteuer=15), (60.0, 25.0))
+
+    def test_steuern_ergeben_netto(self):
+        self.assertEqual(db.dividende_aufteilen(100, steuern=21.1, quellensteuer=15, gebuehren=1),
+                         (62.9, 21.1))
+
+    def test_netto_zu_hoch_ergibt_keine_negativen_steuern(self):
+        self.assertEqual(db.dividende_aufteilen(100, netto=120), (120.0, 0.0))
+
+
+class TestSparplaene(DepotTestCase):
+    def test_termine_monatlich_am_23(self):
+        p = {"tag": 23, "intervall": 1, "start": "2026-01-24", "ende": None, "aktiv": 1}
+        termine = db.sparplan_termine(p, "2026-04-30")
+        self.assertEqual([t.isoformat() for t in termine], ["2026-02-23", "2026-03-23", "2026-04-23"])
+
+    def test_termine_am_31_und_vierteljaehrlich(self):
+        p = {"tag": 31, "intervall": 3, "start": "2026-01-01", "ende": "2026-12-31", "aktiv": 1}
+        termine = db.sparplan_termine(p, "2027-12-31")
+        self.assertEqual([t.isoformat() for t in termine],
+                         ["2026-01-31", "2026-04-30", "2026-07-31", "2026-10-31"])
+
+    def test_start_am_ausfuehrungstag_zaehlt(self):
+        p = {"tag": 1, "intervall": 1, "start": "2026-03-01", "ende": None, "aktiv": 1}
+        self.assertEqual(db.sparplan_termine(p, "2026-03-01")[0].isoformat(), "2026-03-01")
+        self.assertEqual(db.naechster_termin(p, "2026-03-01").isoformat(), "2026-04-01")
+
+    def test_faellig_buchen_und_ueberspringen(self):
+        heute = date.today()
+        start = heute - timedelta(days=70)
+        pid = db.sparplan_anlegen(self.conn, self.wp, 100, start.day, start, gebuehren=1)
+        faellig = db.faellige_ausfuehrungen(self.conn)
+        self.assertGreaterEqual(len(faellig), 2)
+        self.assertEqual(faellig[0]["soll_datum"], start.isoformat())
+        erste, zweite = faellig[0], faellig[1]
+        bid = db.sparplan_ausfuehren(self.conn, pid, erste["soll_datum"], erste["soll_datum"],
+                                     stueck=0.5, betrag=100, gebuehren=1)
+        b = db.buchungen(self.conn)[0]
+        self.assertEqual((b["id"], b["art"], b["notiz"]), (bid, KAUF, db.SPARPLAN_NOTIZ))
+        self.assertAlmostEqual(self.position()["einstand"], 101)
+        db.sparplan_ueberspringen(self.conn, pid, zweite["soll_datum"])
+        rest = [f["soll_datum"] for f in db.faellige_ausfuehrungen(self.conn)]
+        self.assertNotIn(erste["soll_datum"], rest)
+        self.assertNotIn(zweite["soll_datum"], rest)
+        self.assertEqual(db.sparplaene(self.conn)[0]["gebucht"], 1)
+        with self.assertRaises(BuchungsFehler):
+            db.sparplan_ausfuehren(self.conn, pid, erste["soll_datum"], erste["soll_datum"],
+                                   stueck=1, betrag=100)
+
+    def test_fehlerhafte_buchung_wird_nicht_als_erledigt_markiert(self):
+        pid = db.sparplan_anlegen(self.conn, self.wp, 100, 1, date.today() - timedelta(days=40))
+        soll = db.faellige_ausfuehrungen(self.conn)[0]["soll_datum"]
+        with self.assertRaises(BuchungsFehler):
+            db.sparplan_ausfuehren(self.conn, pid, soll, soll, stueck=0, betrag=100)
+        self.assertEqual(db.faellige_ausfuehrungen(self.conn)[0]["soll_datum"], soll)
+        self.assertEqual(db.buchungen(self.conn), [])
+
+    def test_pausieren_und_fortsetzen(self):
+        heute = date.today()
+        pid = db.sparplan_anlegen(self.conn, self.wp, 100, 1, heute - timedelta(days=100))
+        db.sparplan_aktiv_setzen(self.conn, pid, False)
+        self.assertEqual(db.faellige_ausfuehrungen(self.conn), [])
+        db.sparplan_aktiv_setzen(self.conn, pid, True)
+        # Termine aus der Pause werden nicht nachgeholt
+        self.assertTrue(all(f["soll_datum"] >= heute.isoformat()
+                            for f in db.faellige_ausfuehrungen(self.conn)))
+        self.assertEqual(db.sparplaene(self.conn)[0]["start"], heute.isoformat())
+
+    def test_aendern_und_pruefen(self):
+        pid = db.sparplan_anlegen(self.conn, self.wp, 100, 23, "2026-01-01")
+        db.sparplan_aendern(self.conn, pid, betrag=150, tag=1)
+        p = db.sparplaene(self.conn)[0]
+        self.assertEqual((p["betrag"], p["tag"]), (150, 1))
+        with self.assertRaises(BuchungsFehler):
+            db.sparplan_aendern(self.conn, pid, betrag=0)
+        with self.assertRaises(BuchungsFehler):
+            db.sparplan_anlegen(self.conn, self.wp, 100, 32, "2026-01-01")
+        with self.assertRaises(BuchungsFehler):
+            db.sparplan_anlegen(self.conn, self.wp, 100, 1, "2026-01-01", ende="2025-01-01")
+
+    def test_loeschen_behaelt_buchungen_und_schuetzt_wertpapier(self):
+        pid = db.sparplan_anlegen(self.conn, self.wp, 100, 1, date.today() - timedelta(days=40))
+        soll = db.faellige_ausfuehrungen(self.conn)[0]["soll_datum"]
+        db.sparplan_ausfuehren(self.conn, pid, soll, soll, stueck=1, betrag=100)
+        anderes = db.wertpapier_anlegen(self.conn, "X", "X")
+        db.sparplan_anlegen(self.conn, anderes, 10, 1, "2026-01-01")
+        with self.assertRaises(BuchungsFehler):
+            db.wertpapier_loeschen(self.conn, anderes)
+        db.sparplan_loeschen(self.conn, pid)
+        self.assertEqual(len(db.buchungen(self.conn)), 1)
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM sparplan_ausfuehrungen")
+                         .fetchone()[0], 0)
