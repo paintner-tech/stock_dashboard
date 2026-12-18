@@ -71,6 +71,12 @@ Das echte Depot mit Buchungen: **Kauf**, **Verkauf** und **Dividende**, jeweils 
 
 Verkaufte Wertpapiere bleiben mit ihren Dividenden und Gewinnen erhalten. Unterschied zu „Mein Portfolio“: Dort pflegt man nur die heutige Stückzahl, hier jede einzelne Buchung.
 
+**Kurse:** Die Tageskurse werden in `config/depot.db` zwischengespeichert. Beim Öffnen holt das Dashboard nur fehlende und neue Tage von Yahoo Finance, für alle Wertpapiere gleichzeitig. Wie lange gespeicherte Kurse gelten, steht unter **⚙️ Einstellungen** (Standard 60 Minuten); der Knopf **🔄 Kurse neu laden** im Bestand holt sie sofort. Verwendet werden Schlusskurse ohne Dividendenbereinigung (Dividenden sind eigene Buchungen), Splits sind eingerechnet. Rechnet Yahoo nach einem Split die Vergangenheit um, wird der ganze Verlauf neu geladen.
+
+### Einstellungen
+
+Die Ansicht **⚙️ Einstellungen** sammelt Einstellungen, die in der Tabelle `einstellungen` von `config/depot.db` gespeichert werden (nur Werte, die vom Standard abweichen). Zurzeit: wie lange Kurse im Depot gelten, bevor sie neu geholt werden. Dort lässt sich auch der Kurs-Speicher neu laden oder leeren. Eine neue Einstellung braucht nur einen Eintrag in `EINSTELLUNGEN` in `einstellungen.py`; das Eingabefeld entsteht dann automatisch.
+
 #### Buchungen aus Portfolio Performance übernehmen
 
 Wer seine Buchungen in [Portfolio Performance](https://www.portfolio-performance.info) (PP) pflegt, kann sie mit `pp_import.py` übernehmen, statt sie abzutippen. Dazu die Datei in PP als XML speichern (*Datei > Speichern unter > XML*, ohne Verschlüsselung) und dann:
@@ -167,6 +173,8 @@ python3 -m unittest discover -s tests
 | `depot.py` | Oberfläche der Depot-Ansicht |
 | `depot_db.py` | Datenbank (SQLite) und Berechnungen fürs Depot |
 | `depot_analyse.py` | Interner Zinsfuß, Performance (TWR) und Drawdown fürs Depot |
+| `kurs_cache.py` | Gespeicherte Tageskurse fürs Depot, paralleler Abruf von Yahoo |
+| `einstellungen.py`, `einstellungen_ansicht.py` | Einstellungen (Datenbank) und ihre Ansicht |
 | `pp_import.py` | Übernahme der Buchungen aus Portfolio Performance |
 | `comparison.py` | Vergleich & Rangliste (Watchlist und Portfolio) |
 | `fx.py` | tagesgenaue Umrechnung in EUR für die Watchlists |

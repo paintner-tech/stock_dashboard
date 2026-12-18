@@ -1,7 +1,8 @@
 """Datenhaltung und Berechnungen für die Ansicht "Mein Depot" (SQLite).
 
-Gespeichert werden Wertpapiere, Buchungen (Kauf, Verkauf, Dividende) und
-Sparpläne mit ihren erledigten Ausführungen.
+Gespeichert werden Wertpapiere, Buchungen (Kauf, Verkauf, Dividende),
+Sparpläne mit ihren erledigten Ausführungen, Einstellungen und
+zwischengespeicherte Tageskurse.
 Bestände, Einstand und Gewinne werden immer aus den Buchungen berechnet.
 Alle Beträge sind in EUR, so wie sie auf der Abrechnung des Brokers stehen.
 
@@ -96,6 +97,26 @@ MIGRATIONEN = [
         buchung_id     INTEGER REFERENCES buchungen(id) ON DELETE SET NULL,
         erfasst        TEXT NOT NULL,
         UNIQUE (sparplan_id, soll_datum)
+    );
+    """,
+    # Version 4: Einstellungen und gespeicherte Tageskurse (siehe einstellungen.py, kurs_cache.py)
+    """
+    CREATE TABLE einstellungen (
+        schluessel  TEXT PRIMARY KEY,
+        wert        TEXT NOT NULL,
+        geaendert   TEXT NOT NULL
+    );
+    CREATE TABLE kurse (
+        ticker  TEXT NOT NULL,
+        datum   TEXT NOT NULL,
+        kurs    REAL NOT NULL,
+        PRIMARY KEY (ticker, datum)
+    ) WITHOUT ROWID;
+    CREATE TABLE kurs_abrufe (
+        ticker     TEXT PRIMARY KEY,
+        waehrung   TEXT,
+        von        TEXT NOT NULL,
+        abgerufen  TEXT NOT NULL
     );
     """,
 ]

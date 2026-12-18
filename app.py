@@ -4,6 +4,7 @@ import pandas as pd
 import plotly.graph_objects as go
 import json
 import os
+import shutil
 from pathlib import Path
 
 # Importiere unsere Score-Module
@@ -153,8 +154,8 @@ def load_stock_data(ticker, period):
     return hist, info
 
 
-# --- ANSICHT: WATCHLIST-DASHBOARDS, PORTFOLIO ODER DEPOT ---
-VIEW_OPTIONS = ["📊 Watchlist-Dashboards", "💼 Mein Portfolio", "🏦 Mein Depot"]
+# --- ANSICHT: WATCHLIST-DASHBOARDS, PORTFOLIO, DEPOT ODER EINSTELLUNGEN ---
+VIEW_OPTIONS = ["📊 Watchlist-Dashboards", "💼 Mein Portfolio", "🏦 Mein Depot", "⚙️ Einstellungen"]
 current_view = st.session_state.get("view", VIEW_OPTIONS[0])
 selected_view = st.sidebar.radio(
     "Ansicht:", VIEW_OPTIONS, index=VIEW_OPTIONS.index(current_view) if current_view in VIEW_OPTIONS else 0
@@ -169,7 +170,12 @@ if selected_view == VIEW_OPTIONS[1]:
 
 if selected_view == VIEW_OPTIONS[2]:
     from depot import show_depot
-    show_depot(load_stock_data)
+    show_depot()
+    st.stop()
+
+if selected_view == VIEW_OPTIONS[3]:
+    from einstellungen_ansicht import show_einstellungen
+    show_einstellungen()
     st.stop()
 
 # --- HEADER & SIDEBAR ---

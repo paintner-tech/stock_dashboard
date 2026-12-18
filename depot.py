@@ -4,7 +4,7 @@ Die Daten liegen in config/depot.db (siehe depot_db.py). Alle Beträge werden
 in EUR erfasst, so wie sie auf der Abrechnung des Brokers stehen.
 """
 
-from datetime import date
+from datetime import date, timedelta
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -13,7 +13,8 @@ import yfinance as yf
 
 import depot_analyse as da
 import depot_db as db
-import portfolio_analysis as pa
+import einstellungen as einst
+import kurs_cache as kc
 import pp_import
 from depot_db import DIVIDENDE, KAUF, VERKAUF, BuchungsFehler
 from ticker_search import ist_wkn, kennungen_aus_suchbegriff, wkn_zu_isin
@@ -49,37 +50,35 @@ def _merke_meldung(text):
 # Kurse
 # ---------------------------------------------------------------------------
 
-def _aktueller_kurs(ticker, load_stock_data):
-    """Letzter Kurs in EUR oder None (z. B. wenn die Umrechnung fehlschlägt)."""
-    try:
-        hist, info = load_stock_data(ticker, "5d")
-    except Exception:
-        return None
-    if hist.empty or info.get("currency") != "EUR":
-        return None
-    close = hist["Close"].dropna()
-    return float(close.iloc[-1]) if not close.empty else None
+def _kurse(conn, bedarf, erzwingen=False):
+    """Tageskurse in EUR aus dem Kurs-Speicher (kurs_cache.py), bei Bedarf von Yahoo.
+
+    bedarf: dict ticker -> erster benötigter Tag. Rückgabe: dict ticker ->
+    Series in EUR oder None. Fehlgeschlagene Abrufe werden als Hinweis gezeigt.
+    """
+    if not bedarf:
+        return {}
+    alter = einst.lesen(conn, "kurse_max_alter_minuten")
+    if kc.abruf_noetig(conn, bedarf, alter, erzwingen):
+        with st.spinner(f"Lade Kurse von Yahoo Finance ({len(bedarf)} Wertpapier(e)) …"):
+            kurse, fehler = kc.kurse_laden(conn, bedarf, alter, erzwingen, holen=kc.yahoo_holen)
+    else:
+        kurse, fehler = kc.kurse_laden(conn, bedarf, alter, holen=kc.yahoo_holen)
+    if fehler:
+        st.caption("⚠️ Abruf fehlgeschlagen, es werden die zuletzt gespeicherten Kurse verwendet: "
+                   + ", ".join(fehler))
+    return kurse
 
 
-def _kursverlauf(ticker, ab, load_stock_data):
-    """Tägliche Schlusskurse in EUR ab dem Tag ab (Series ohne Zeitzone) oder None."""
-    tage = (date.today() - date.fromisoformat(str(ab))).days
-    period = "max" if tage > 3640 else pa.yf_period_for(ab)
-    try:
-        hist, info = load_stock_data(ticker, period)
-    except Exception:
-        return None
-    if hist.empty or info.get("currency") != "EUR":
-        return None
-    close = pa.to_daily_index(hist["Close"].dropna())
-    return close if not close.empty else None
+def _letzter_kurs(kurse):
+    return float(kurse.iloc[-1]) if kurse is not None and not kurse.empty else None
 
 
 # ---------------------------------------------------------------------------
 # Tab: Bestand
 # ---------------------------------------------------------------------------
 
-def _tab_bestand(conn, load_stock_data):
+def _tab_bestand(conn):
     alle = db.buchungen(conn)
     if not alle:
         st.info("Noch keine Buchungen. Lege im Tab **➕ Buchung erfassen** deinen ersten Kauf an.")
@@ -87,12 +86,30 @@ def _tab_bestand(conn, load_stock_data):
     papiere = {w["id"]: w for w in db.wertpapiere(conn)}
     positionen = db.positionen_berechnen(alle)
 
+    # Alle Kurse auf einmal: ab dem ersten Kauf je Wertpapier
+    erster = {}
+    for b in alle:
+        erster.setdefault(b["wertpapier_id"], b["datum"])
+    bedarf = {}
+    for wp, ab in erster.items():
+        t = papiere[wp]["ticker"]
+        bedarf[t] = min(ab, bedarf.get(t, ab))
+    c = st.columns([5, 1.3], vertical_alignment="center")
+    neu_laden = c[1].button("🔄 Kurse neu laden", width="stretch", key="dp_kurse_neu",
+                            help="Holt die Kurse sofort von Yahoo, ohne die eingestellte Wartezeit.")
+    kurse_ticker = _kurse(conn, bedarf, erzwingen=neu_laden)
+    kurse = {wp: kurse_ticker.get(papiere[wp]["ticker"]) for wp in erster}
+    stand = kc.letzter_abruf(conn, bedarf)
+    alter = einst.lesen(conn, "kurse_max_alter_minuten")
+    c[0].caption((f"Kurse von Yahoo Finance, Stand {stand:%d.%m.%Y %H:%M} Uhr. " if stand else "")
+                 + f"Sie werden nach {alter} Minuten neu geholt (einstellbar unter ⚙️ Einstellungen).")
+
     offen, geschlossen, ohne_kurs = [], [], []
     for wp_id, p in positionen.items():
         w = papiere[wp_id]
         zeile = {"Wertpapier": w["name"], "Ticker": w["ticker"], "Typ": w["typ"], **p}
         if p["stueck"] > 0:
-            kurs = _aktueller_kurs(w["ticker"], load_stock_data)
+            kurs = _letzter_kurs(kurse.get(wp_id))
             if kurs is None:
                 ohne_kurs.append(w["ticker"])
             zeile["kurs"] = kurs
@@ -110,7 +127,7 @@ def _tab_bestand(conn, load_stock_data):
         st.warning("Kein aktueller Kurs in EUR für: " + ", ".join(ohne_kurs) +
                    ". Kurswert und Gewinn dieser Positionen fehlen in den Summen. "
                    "Den Ticker kannst du unter „✏️ Ticker ändern“ korrigieren.")
-    _ticker_aendern(conn, papiere, positionen, ohne_kurs, load_stock_data)
+    _ticker_aendern(conn, papiere, positionen, ohne_kurs)
 
     einstand = sum(z["einstand"] for z in offen)
     kurswert = sum(z["kurswert"] for z in offen if z["kurswert"] is not None)
@@ -139,7 +156,7 @@ def _tab_bestand(conn, load_stock_data):
     mit_wert = [b for b in alle if papiere[b["wertpapier_id"]]["ticker"] not in ohne_kurs]
     izf = _izf_pct(mit_wert, kurswert)
     gewinn = da.gesamtgewinn(mit_wert, kurswert)
-    _entwicklung(alle, papiere, izf, gewinn, load_stock_data)
+    _entwicklung(alle, papiere, kurse, izf, gewinn)
 
     st.markdown("#### Offene Positionen")
     if offen:
@@ -221,21 +238,17 @@ def _rangeselector(fig):
         dict(label="Max", step="all")]))
 
 
-def _entwicklung(alle, papiere, izf, gewinn, load_stock_data):
-    """Kennzahlen (IZF, Performance, Drawdown) und Charts zur Depotentwicklung."""
-    erster = {}
-    for b in alle:
-        erster.setdefault(b["wertpapier_id"], b["datum"])
-    with st.spinner("Lade Kursverläufe …"):
-        kurse = {wp: _kursverlauf(papiere[wp]["ticker"], ab, load_stock_data)
-                 for wp, ab in erster.items()}
+def _entwicklung(alle, papiere, kurse, izf, gewinn):
+    """Kennzahlen (IZF, Performance, Drawdown) und Charts zur Depotentwicklung.
+
+    kurse: dict wertpapier_id -> Tageskurse in EUR (oder None).
+    """
     fehlen = [papiere[wp]["ticker"] for wp, k in kurse.items() if k is None]
     verlauf = da.depot_verlauf(alle, kurse)
     k = da.kennzahlen(verlauf)
 
     c = st.columns(5)
-    c[0].metric("Interner Zinsfuß", _pct_oder_na(izf) + " p.a." if izf is not None else "N/A",
-                help=_IZF_HILFE)
+    c[0].metric("Interner Zinsfuß p.a.", _pct_oder_na(izf), help=_IZF_HILFE)
     c[1].metric("Performance (TWR)", _pct_oder_na(k["performance"]),
                 delta=(_pct_oder_na(k["performance_pa"]) + " p.a.") if k["performance_pa"] is not None else None,
                 help=_TWR_HILFE + " Die p.a.-Angabe erscheint ab einem Jahr.")
@@ -330,7 +343,7 @@ def _entwicklung(alle, papiere, izf, gewinn, load_stock_data):
         st.caption("Performance (TWR) je Kalenderjahr; das erste und das laufende Jahr nur anteilig.")
 
 
-def _ticker_aendern(conn, papiere, positionen, ohne_kurs, load_stock_data):
+def _ticker_aendern(conn, papiere, positionen, ohne_kurs):
     """Ticker eines Wertpapiers korrigieren, z. B. wenn Yahoo keinen Kurs liefert."""
     # Wertpapiere ohne Kurs zuerst, dann offene, dann verkaufte
     def rang(wp_id):
@@ -367,7 +380,7 @@ def _ticker_aendern(conn, papiere, positionen, ohne_kurs, load_stock_data):
             gemerkt = ""
         except (OSError, ValueError) as exc:
             gemerkt = f" Für künftige Importe konnte er nicht gespeichert werden: {exc}"
-        kurs = _aktueller_kurs(neu, load_stock_data)
+        kurs = _letzter_kurs(_kurse(conn, {neu: date.today() - timedelta(days=10)}).get(neu))
         hinweis = (f" Aktueller Kurs: {_eur(kurs)}." if kurs is not None else
                    " Achtung: Auch für diesen Ticker liefert Yahoo keinen Kurs in EUR.")
         _merke_meldung(f"Ticker von {w['name']} geändert: {alt} → {neu}.{hinweis}{gemerkt}")
@@ -858,17 +871,17 @@ def _sparplan_rechnen(key, quelle):
         ss[f"{key}_stueck"] = round(betrag / kurs, 6)
 
 
-def _ausfuehrung_vorschlag(f, load_stock_data):
+def _ausfuehrung_vorschlag(conn, f):
     """Vorschlag für Ausführungstag und Kurs einer fälligen Ausführung."""
     soll = date.fromisoformat(f["soll_datum"])
     tag = min(da.naechster_handelstag(soll), date.today())
-    kurs_tag, kurs = da.kurs_am(_kursverlauf(f["ticker"], soll, load_stock_data), tag)
+    kurs_tag, kurs = da.kurs_am(_kurse(conn, {f["ticker"]: soll}).get(f["ticker"]), tag)
     if kurs_tag is not None and kurs_tag >= soll:
         tag = kurs_tag
     return tag, kurs_tag, kurs
 
 
-def _faellige_bestaetigen(conn, faellig, load_stock_data):
+def _faellige_bestaetigen(conn, faellig):
     n = _nonce("spar")
     st.caption("Diese Ausführungen sind fällig. Datum, Sparrate, Kurs und Stück sind mit dem "
                "Schlusskurs von Yahoo vorbelegt; bitte mit der Abrechnung abgleichen und dann buchen. "
@@ -877,7 +890,7 @@ def _faellige_bestaetigen(conn, faellig, load_stock_data):
     for f in faellig:
         key = f"dp_sp_{f['sparplan_id']}_{f['soll_datum']}_{n}"
         if f"{key}_kurs" not in st.session_state:
-            tag, kurs_tag, kurs = _ausfuehrung_vorschlag(f, load_stock_data)
+            tag, kurs_tag, kurs = _ausfuehrung_vorschlag(conn, f)
             st.session_state[f"{key}_datum"] = tag
             st.session_state[f"{key}_kurs"] = round(kurs, 4) if kurs else 0.0
             st.session_state[f"{key}_stueck"] = round(f["betrag"] / kurs, 6) if kurs else 0.0
@@ -1044,11 +1057,11 @@ def _sparplan_bearbeiten(conn, plaene):
         st.rerun()
 
 
-def _tab_sparplaene(conn, load_stock_data):
+def _tab_sparplaene(conn):
     st.markdown("#### Fällige Ausführungen")
     faellig = db.faellige_ausfuehrungen(conn)
     if faellig:
-        _faellige_bestaetigen(conn, faellig, load_stock_data)
+        _faellige_bestaetigen(conn, faellig)
     else:
         st.caption("Keine fälligen Ausführungen. Am Ausführungstag erscheinen sie hier zum Bestätigen.")
 
@@ -1085,7 +1098,7 @@ def _tab_sparplaene(conn, load_stock_data):
 # Einstieg
 # ---------------------------------------------------------------------------
 
-def show_depot(load_stock_data):
+def show_depot():
     st.title("🏦 Mein Depot (in EUR)")
     # Fester Platz für Meldungen: Ein Element, das nur manchmal vor den Tabs steht,
     # würde die Tabs neu aufbauen und auf den ersten Tab zurückspringen lassen.
@@ -1108,10 +1121,10 @@ def show_depot(load_stock_data):
         # Speichern bleibt man im Tab) und führt nur den Inhalt des offenen Tabs aus.
         tabs = st.tabs(["📊 Bestand", "💶 Dividenden & Kosten", "➕ Buchung erfassen",
                         "🔁 Sparpläne", "📒 Buchungen"], key="dp_tabs", on_change="rerun")
-        inhalte = (lambda: _tab_bestand(conn, load_stock_data),
+        inhalte = (lambda: _tab_bestand(conn),
                    lambda: _tab_ertraege(conn),
                    lambda: _tab_erfassen(conn),
-                   lambda: _tab_sparplaene(conn, load_stock_data),
+                   lambda: _tab_sparplaene(conn),
                    lambda: _tab_buchungen(conn))
         for tab, inhalt in zip(tabs, inhalte):
             with tab:
