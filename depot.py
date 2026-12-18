@@ -530,7 +530,7 @@ def _handel_rechnen(prefix, quelle):
         ss[f"{prefix}_betrag"] = round(stueck * kurs, 2)
 
 
-def _buchungsfelder(art, prefix, vorgabe=None, bestand=None):
+def _buchungsfelder(art, prefix, vorgabe=None, bestand=None, neu_belegen=False):
     """Zeichnet die Eingabefelder und gibt die Werte als dict zurück.
 
     vorgabe: vorhandene Buchung (Bearbeiten) oder None (neue Buchung).
@@ -539,6 +539,10 @@ def _buchungsfelder(art, prefix, vorgabe=None, bestand=None):
     """
     v = vorgabe or {}
     prefix = f"{prefix}_{art}"  # eigene Felder je Buchungsart, nichts wird übernommen
+    if neu_belegen:
+        # Alte Werte dieser Felder verwerfen, damit alles aus der Vorgabe neu gefüllt wird
+        for k in [k for k in st.session_state if str(k).startswith(prefix + "_")]:
+            del st.session_state[k]
     c = st.columns(3 if art == DIVIDENDE else 4)
     datum = c[0].date_input("Datum", value=date.fromisoformat(v["datum"]) if v else date.today(),
                             min_value=date(1990, 1, 1), max_value=date.today(),
@@ -582,7 +586,7 @@ def _buchungsfelder(art, prefix, vorgabe=None, bestand=None):
         if art == VERKAUF and bestand is not None:
             # Höchstens so viele Stücke, wie im Bestand sind; neu vorbelegt mit dem ganzen Bestand
             stueck = _zahl(c[1], "Stück", f"{prefix}_stueck", stueck_start,
-                           max_value=float(bestand), step=1.0, format="%.6f",
+                           max_value=float(max(bestand, stueck_start or 0)), step=1.0, format="%.6f",
                            args=(prefix, "stueck"), **rechnen,
                            help=f"Verkaufbar: {bestand:g} Stück".replace(".", ","))
         else:
@@ -830,7 +834,12 @@ def _tab_buchungen(conn):
         # Obergrenze: heutiger Bestand plus die Stücke dieses Verkaufs
         bestand = (db.positionen_berechnen(alle).get(b["wertpapier_id"], {}).get("stueck", 0)
                    + b["stueck"])
-    werte = _buchungsfelder(b["art"], prefix, vorgabe=b, bestand=bestand)
+    # Andere Buchung gewählt oder in der Datenbank geändert: Felder neu aus der Buchung füllen
+    signatur = tuple(b[k] for k in ("id", "art", "datum", "stueck", "betrag", "gebuehren", "steuern",
+                                    "quellensteuer", "notiz"))
+    neu_belegen = st.session_state.get("dp_edit_signatur") != signatur
+    st.session_state["dp_edit_signatur"] = signatur
+    werte = _buchungsfelder(b["art"], prefix, vorgabe=b, bestand=bestand, neu_belegen=neu_belegen)
 
     c = st.columns([1.3, 1, 3])
     if c[0].button("💾 Änderungen speichern", type="primary", key=f"{prefix}_speichern"):
