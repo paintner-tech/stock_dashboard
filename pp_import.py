@@ -379,9 +379,14 @@ def schreiben(conn, daten):
     Läuft in einer Transaktion: bei einem Fehler bleibt die Datenbank unverändert.
     Der Typ (Aktie/ETF) eines schon vorhandenen Tickers bleibt erhalten.
     """
-    alte_typen = {w["ticker"]: w["typ"] for w in db.wertpapiere(conn)}
+    alte_papiere = {w["id"]: w for w in db.wertpapiere(conn)}
+    alte_typen = {w["ticker"]: w["typ"] for w in alte_papiere.values()}
+    plaene = [(p["id"], p["wertpapier_id"]) for p in db.sparplaene(conn)]
     conn.execute("BEGIN")
     try:
+        # Sparpläne zeigen auf Wertpapiere: Fremdschlüssel erst beim COMMIT prüfen,
+        # die Sparpläne werden unten wieder dem passenden Wertpapier zugeordnet.
+        conn.execute("PRAGMA defer_foreign_keys = ON")
         conn.execute("DELETE FROM buchungen")
         conn.execute("DELETE FROM wertpapiere")
         ids = {}
@@ -416,11 +421,28 @@ def schreiben(conn, daten):
             "steuern, quellensteuer, notiz, erfasst) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [(b["wertpapier_id"], b["art"], b["datum"], b["stueck"], b["betrag"], b["gebuehren"],
               b["steuern"], b["quellensteuer"], b["notiz"], jetzt) for b in neue])
+        for plan_id, alt_id in plaene:
+            _sparplan_zuordnen(conn, plan_id, alte_papiere[alt_id], jetzt)
         conn.execute("COMMIT")
     except Exception:
         conn.execute("ROLLBACK")
         raise
     return len(neue)
+
+
+def _sparplan_zuordnen(conn, plan_id, alt, jetzt):
+    """Hängt einen Sparplan nach dem Import an das Wertpapier mit gleichem Ticker
+    (oder gleicher ISIN). Fehlt es im Import, wird es ohne Buchungen neu angelegt."""
+    row = conn.execute("SELECT id FROM wertpapiere WHERE ticker = ?", (alt["ticker"],)).fetchone()
+    if row is None and alt.get("isin"):
+        row = conn.execute("SELECT id FROM wertpapiere WHERE isin = ?", (alt["isin"],)).fetchone()
+    if row is not None:
+        wp_id = row["id"]
+    else:
+        wp_id = conn.execute(
+            "INSERT INTO wertpapiere (ticker, name, typ, isin, wkn, angelegt) VALUES (?, ?, ?, ?, ?, ?)",
+            (alt["ticker"], alt["name"], alt["typ"], alt.get("isin"), alt.get("wkn"), jetzt)).lastrowid
+    conn.execute("UPDATE sparplaene SET wertpapier_id = ? WHERE id = ?", (wp_id, plan_id))
 
 
 def sichern(db_pfad):

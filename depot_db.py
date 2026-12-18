@@ -1,6 +1,7 @@
 """Datenhaltung und Berechnungen für die Ansicht "Mein Depot" (SQLite).
 
-Gespeichert werden nur Wertpapiere und Buchungen (Kauf, Verkauf, Dividende).
+Gespeichert werden Wertpapiere, Buchungen (Kauf, Verkauf, Dividende) und
+Sparpläne mit ihren erledigten Ausführungen.
 Bestände, Einstand und Gewinne werden immer aus den Buchungen berechnet.
 Alle Beträge sind in EUR, so wie sie auf der Abrechnung des Brokers stehen.
 
@@ -13,7 +14,7 @@ Dieses Modul kommt ohne Streamlit aus und lässt sich einzeln testen
 
 import sqlite3
 from contextlib import closing
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 DEPOT_FILE = Path(__file__).parent / "config" / "depot.db"
@@ -72,6 +73,30 @@ MIGRATIONEN = [
     # Version 2: WKN zum Wertpapier
     """
     ALTER TABLE wertpapiere ADD COLUMN wkn TEXT;
+    """,
+    # Version 3: Sparpläne und ihre Ausführungen (gebucht oder übersprungen)
+    """
+    CREATE TABLE sparplaene (
+        id             INTEGER PRIMARY KEY,
+        wertpapier_id  INTEGER NOT NULL REFERENCES wertpapiere(id) ON DELETE RESTRICT,
+        betrag         REAL NOT NULL CHECK (betrag > 0),
+        gebuehren      REAL NOT NULL DEFAULT 0 CHECK (gebuehren >= 0),
+        tag            INTEGER NOT NULL CHECK (tag BETWEEN 1 AND 31),
+        intervall      INTEGER NOT NULL DEFAULT 1 CHECK (intervall IN (1, 2, 3, 6, 12)),
+        start          TEXT NOT NULL,
+        ende           TEXT,
+        aktiv          INTEGER NOT NULL DEFAULT 1,
+        angelegt       TEXT NOT NULL
+    );
+    CREATE TABLE sparplan_ausfuehrungen (
+        id             INTEGER PRIMARY KEY,
+        sparplan_id    INTEGER NOT NULL REFERENCES sparplaene(id) ON DELETE CASCADE,
+        soll_datum     TEXT NOT NULL,
+        status         TEXT NOT NULL CHECK (status IN ('gebucht', 'uebersprungen')),
+        buchung_id     INTEGER REFERENCES buchungen(id) ON DELETE SET NULL,
+        erfasst        TEXT NOT NULL,
+        UNIQUE (sparplan_id, soll_datum)
+    );
     """,
 ]
 
@@ -176,6 +201,11 @@ def wertpapier_loeschen(conn, wertpapier_id):
     if anzahl:
         raise BuchungsFehler(f"Das Wertpapier hat noch {anzahl} Buchung(en) und kann nicht "
                              "gelöscht werden.")
+    plaene = conn.execute("SELECT COUNT(*) FROM sparplaene WHERE wertpapier_id = ?",
+                          (wertpapier_id,)).fetchone()[0]
+    if plaene:
+        raise BuchungsFehler(f"Das Wertpapier hat noch {plaene} Sparplan/Sparpläne und kann "
+                             "nicht gelöscht werden.")
     with conn:
         conn.execute("DELETE FROM wertpapiere WHERE id = ?", (wertpapier_id,))
 
@@ -414,3 +444,234 @@ def ertraege_und_kosten(alle_buchungen, gruppe="jahr", jahr=None):
             z["gebuehren_handel"] += b["gebuehren"]
             z["steuern_handel"] += b["steuern"] + b["quellensteuer"]
     return ergebnis
+
+
+def dividende_aufteilen(brutto, netto=None, steuern=None, gebuehren=0.0, quellensteuer=0.0):
+    """Ergänzt bei einer Dividende Netto oder Steuern aus den übrigen Werten.
+
+    Mit netto: Steuern = Brutto - Netto - Gebühren - Quellensteuer.
+    Sonst:     Netto   = Brutto - Steuern - Gebühren - Quellensteuer.
+    Rückgabe: (netto, steuern), auf Cent gerundet. Ist die Differenz negativ
+    (Netto höher als möglich), sind die Steuern 0 und das Netto unverändert.
+    """
+    brutto, gebuehren, quellensteuer = float(brutto or 0), float(gebuehren or 0), float(quellensteuer or 0)
+    if netto is not None:
+        return round(float(netto), 2), round(max(0.0, brutto - float(netto) - gebuehren - quellensteuer), 2)
+    steuern = float(steuern or 0)
+    return round(max(0.0, brutto - steuern - gebuehren - quellensteuer), 2), round(steuern, 2)
+
+
+# ---------------------------------------------------------------------------
+# Sparpläne
+# ---------------------------------------------------------------------------
+#
+# Ein Sparplan erzeugt zu festen Terminen (Tag im Monat, alle n Monate) fällige
+# Ausführungen. Gebucht wird erst nach Bestätigung, weil die Stückzahl erst mit
+# der Abrechnung feststeht. Jede bestätigte oder übersprungene Ausführung steht
+# in sparplan_ausfuehrungen; damit wird kein Termin doppelt vorgeschlagen.
+
+INTERVALLE = {1: "monatlich", 2: "alle 2 Monate", 3: "vierteljährlich", 6: "halbjährlich",
+              12: "jährlich"}
+SPARPLAN_NOTIZ = "Sparplan"
+GEBUCHT = "gebucht"
+UEBERSPRUNGEN = "uebersprungen"
+
+
+def _termin(jahr, monat, tag):
+    """Datum tag.monat.jahr; gibt es den Tag nicht (z. B. 31.4.), der Monatsletzte."""
+    for t in range(min(int(tag), 31), 27, -1):
+        try:
+            return date(jahr, monat, t)
+        except ValueError:
+            continue
+    return date(jahr, monat, min(int(tag), 28))
+
+
+def _plus_monate(jahr, monat, n):
+    index = jahr * 12 + (monat - 1) + n
+    return index // 12, index % 12 + 1
+
+
+def sparplan_termine(plan, bis=None):
+    """Alle Ausführungstermine eines Sparplans von start bis bis (inkl.) bzw. ende.
+
+    Der erste Termin ist der erste Ausführungstag am oder nach dem Start, danach
+    alle `intervall` Monate.
+    """
+    bis = date.fromisoformat(_datum_text(bis)) if bis is not None else date.today()
+    start = date.fromisoformat(plan["start"])
+    if plan.get("ende"):
+        bis = min(bis, date.fromisoformat(plan["ende"]))
+    jahr, monat = start.year, start.month
+    if _termin(jahr, monat, plan["tag"]) < start:
+        jahr, monat = _plus_monate(jahr, monat, 1)
+    termine = []
+    while True:
+        termin = _termin(jahr, monat, plan["tag"])
+        if termin > bis:
+            return termine
+        termine.append(termin)
+        jahr, monat = _plus_monate(jahr, monat, int(plan["intervall"]))
+
+
+def naechster_termin(plan, ab=None):
+    """Nächster Termin nach dem Tag ab (Standard: heute), None wenn keiner mehr kommt."""
+    ab = date.fromisoformat(_datum_text(ab)) if ab is not None else date.today()
+    if not plan["aktiv"]:
+        return None
+    termine = sparplan_termine(plan, ab + timedelta(days=400))
+    spaeter = [t for t in termine if t > ab]
+    return spaeter[0] if spaeter else None
+
+
+def _pruefe_sparplan(p):
+    if p["betrag"] <= 0:
+        raise BuchungsFehler("Der Sparbetrag muss größer 0 sein.")
+    if p["gebuehren"] < 0:
+        raise BuchungsFehler("Gebühren dürfen nicht negativ sein.")
+    if not 1 <= p["tag"] <= 31:
+        raise BuchungsFehler("Der Ausführungstag muss zwischen 1 und 31 liegen.")
+    if p["intervall"] not in INTERVALLE:
+        raise BuchungsFehler(f"Unbekanntes Intervall: {p['intervall']}")
+    if p["ende"] and p["ende"] < p["start"]:
+        raise BuchungsFehler("Das Ende liegt vor dem Start.")
+
+
+def _sparplan_aus_eingabe(wertpapier_id, betrag, tag, start, gebuehren=0.0, intervall=1, ende=None):
+    return {
+        "wertpapier_id": int(wertpapier_id),
+        "betrag": float(betrag),
+        "gebuehren": float(gebuehren or 0),
+        "tag": int(tag),
+        "intervall": int(intervall),
+        "start": _datum_text(start),
+        "ende": _datum_text(ende) if ende else None,
+    }
+
+
+def sparplan_anlegen(conn, wertpapier_id, betrag, tag, start, gebuehren=0.0, intervall=1, ende=None):
+    """Legt einen Sparplan an und gibt seine id zurück.
+
+    betrag: Sparrate in EUR (Kurswert je Ausführung), gebuehren: je Ausführung.
+    tag: Ausführungstag im Monat (1-31, in kurzen Monaten der Monatsletzte).
+    """
+    p = _sparplan_aus_eingabe(wertpapier_id, betrag, tag, start, gebuehren, intervall, ende)
+    _pruefe_sparplan(p)
+    with conn:
+        cur = conn.execute(
+            "INSERT INTO sparplaene (wertpapier_id, betrag, gebuehren, tag, intervall, start, ende, "
+            "aktiv, angelegt) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)",
+            (p["wertpapier_id"], p["betrag"], p["gebuehren"], p["tag"], p["intervall"], p["start"],
+             p["ende"], _jetzt()))
+    return cur.lastrowid
+
+
+def sparplan_aendern(conn, sparplan_id, **felder):
+    """Ändert einen Sparplan. Nicht übergebene Felder bleiben unverändert."""
+    alt = conn.execute("SELECT * FROM sparplaene WHERE id = ?", (sparplan_id,)).fetchone()
+    if alt is None:
+        raise BuchungsFehler(f"Sparplan {sparplan_id} gibt es nicht.")
+    werte = {k: alt[k] for k in ("wertpapier_id", "betrag", "tag", "start", "gebuehren",
+                                 "intervall", "ende")}
+    werte.update(felder)
+    p = _sparplan_aus_eingabe(**werte)
+    _pruefe_sparplan(p)
+    with conn:
+        conn.execute(
+            "UPDATE sparplaene SET wertpapier_id = ?, betrag = ?, gebuehren = ?, tag = ?, "
+            "intervall = ?, start = ?, ende = ? WHERE id = ?",
+            (p["wertpapier_id"], p["betrag"], p["gebuehren"], p["tag"], p["intervall"],
+             p["start"], p["ende"], sparplan_id))
+
+
+def sparplan_aktiv_setzen(conn, sparplan_id, aktiv, heute=None):
+    """Pausiert einen Sparplan oder setzt ihn fort.
+
+    Beim Fortsetzen werden Termine aus der Pause nicht nachgeholt: Der Start
+    rückt auf heute, sofern er davor liegt.
+    """
+    heute = _datum_text(heute or date.today())
+    with conn:
+        if aktiv:
+            conn.execute("UPDATE sparplaene SET aktiv = 1, start = MAX(start, ?) WHERE id = ?",
+                         (heute, sparplan_id))
+        else:
+            conn.execute("UPDATE sparplaene SET aktiv = 0 WHERE id = ?", (sparplan_id,))
+
+
+def sparplan_loeschen(conn, sparplan_id):
+    """Löscht einen Sparplan. Schon gebuchte Käufe bleiben erhalten."""
+    with conn:
+        conn.execute("DELETE FROM sparplaene WHERE id = ?", (sparplan_id,))
+
+
+def sparplaene(conn):
+    """Alle Sparpläne mit Ticker, Name und Anzahl gebuchter Ausführungen."""
+    rows = conn.execute(
+        "SELECT s.*, w.ticker, w.name, w.isin, w.wkn, "
+        "  (SELECT COUNT(*) FROM sparplan_ausfuehrungen a "
+        "   WHERE a.sparplan_id = s.id AND a.status = 'gebucht') AS gebucht "
+        "FROM sparplaene s JOIN wertpapiere w ON w.id = s.wertpapier_id "
+        "ORDER BY w.name, s.id")
+    return [dict(r) for r in rows]
+
+
+def faellige_ausfuehrungen(conn, bis=None):
+    """Termine aktiver Sparpläne bis heute, die weder gebucht noch übersprungen sind.
+
+    Rückgabe: Liste von dicts (sparplan_id, soll_datum, wertpapier_id, ticker,
+    name, betrag, gebuehren), nach Datum sortiert.
+    """
+    erledigt = {(r["sparplan_id"], r["soll_datum"])
+                for r in conn.execute("SELECT sparplan_id, soll_datum FROM sparplan_ausfuehrungen")}
+    faellig = []
+    for p in sparplaene(conn):
+        if not p["aktiv"]:
+            continue
+        for termin in sparplan_termine(p, bis):
+            if (p["id"], termin.isoformat()) in erledigt:
+                continue
+            faellig.append({"sparplan_id": p["id"], "soll_datum": termin.isoformat(),
+                            "wertpapier_id": p["wertpapier_id"], "ticker": p["ticker"],
+                            "name": p["name"], "betrag": p["betrag"], "gebuehren": p["gebuehren"]})
+    return sorted(faellig, key=lambda f: (f["soll_datum"], f["name"]))
+
+
+def _pruefe_offen(conn, sparplan_id, soll_datum):
+    if conn.execute("SELECT 1 FROM sparplaene WHERE id = ?", (sparplan_id,)).fetchone() is None:
+        raise BuchungsFehler(f"Sparplan {sparplan_id} gibt es nicht.")
+    if conn.execute("SELECT 1 FROM sparplan_ausfuehrungen WHERE sparplan_id = ? AND soll_datum = ?",
+                    (sparplan_id, soll_datum)).fetchone():
+        raise BuchungsFehler(f"Die Ausführung vom {_datum_de(soll_datum)} ist schon erledigt.")
+
+
+def sparplan_ausfuehren(conn, sparplan_id, soll_datum, datum, stueck, betrag, gebuehren=0.0,
+                        steuern=0.0):
+    """Bucht eine fällige Ausführung als Kauf. Gibt die id der Buchung zurück."""
+    soll_datum = _datum_text(soll_datum)
+    _pruefe_offen(conn, sparplan_id, soll_datum)
+    wp = conn.execute("SELECT wertpapier_id FROM sparplaene WHERE id = ?",
+                      (sparplan_id,)).fetchone()["wertpapier_id"]
+    neu = _buchung_aus_eingabe(wp, KAUF, datum, betrag, stueck, gebuehren, steuern,
+                               notiz=SPARPLAN_NOTIZ)
+    _pruefe_felder(neu)
+    with conn:  # Buchung und Ausführung zusammen oder gar nicht
+        cur = conn.execute(
+            "INSERT INTO buchungen (wertpapier_id, art, datum, stueck, betrag, gebuehren, "
+            "steuern, quellensteuer, notiz, erfasst) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (neu["wertpapier_id"], neu["art"], neu["datum"], neu["stueck"], neu["betrag"],
+             neu["gebuehren"], neu["steuern"], neu["quellensteuer"], neu["notiz"], _jetzt()))
+        conn.execute("INSERT INTO sparplan_ausfuehrungen (sparplan_id, soll_datum, status, "
+                     "buchung_id, erfasst) VALUES (?, ?, ?, ?, ?)",
+                     (sparplan_id, soll_datum, GEBUCHT, cur.lastrowid, _jetzt()))
+    return cur.lastrowid
+
+
+def sparplan_ueberspringen(conn, sparplan_id, soll_datum):
+    """Markiert eine fällige Ausführung als übersprungen (z. B. schon importiert)."""
+    soll_datum = _datum_text(soll_datum)
+    _pruefe_offen(conn, sparplan_id, soll_datum)
+    with conn:
+        conn.execute("INSERT INTO sparplan_ausfuehrungen (sparplan_id, soll_datum, status, "
+                     "erfasst) VALUES (?, ?, ?, ?)",
+                     (sparplan_id, soll_datum, UEBERSPRUNGEN, _jetzt()))

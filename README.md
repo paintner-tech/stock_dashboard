@@ -58,7 +58,13 @@ Ein paar Einschränkungen:
 
 Das echte Depot mit Buchungen: **Kauf**, **Verkauf** und **Dividende**, jeweils mit Datum, Gebühren und Steuern, bei Dividenden zusätzlich mit Quellensteuer. Alle Beträge werden in Euro eingetragen, so wie sie auf der Abrechnung des Brokers stehen.
 
-- **Bestand:** Stückzahl, Einstand nach FIFO, aktueller Kurswert, Kursgewinn, realisierte Gewinne und erhaltene Dividenden je Position und für das ganze Depot.
+- **Bestand:** Stückzahl, Einstand nach FIFO, aktueller Kurswert, Kursgewinn, realisierte Gewinne und erhaltene Dividenden je Position und für das ganze Depot. Dazu Kennzahlen und Charts zur Entwicklung:
+  - **Interner Zinsfuß (IZF)** für das ganze Depot und je Position: die persönliche Rendite pro Jahr, mit Gebühren, Steuern, Verkäufen und Netto-Dividenden.
+  - **Performance (TWR)**, zeitgewichtet wie in Portfolio Performance: Käufe, Verkäufe und Dividenden sind herausgerechnet, ein Sparplan verfälscht sie also nicht. Gesamt und ab einem Jahr auch p.a.
+  - **Max. Drawdown** (größter Rückgang vom Höchststand, auf Basis der Performance) mit Chart und den größten Rückgängen samt Erholungsdauer, dazu Volatilität und Gesamtgewinn in Euro.
+  - Charts: Depotwert gegen investiertes Kapital, Performance, Drawdown und Rendite pro Jahr.
+- **Dividende erfassen:** Neben Brutto, Quellensteuer, Steuern und Gebühren gibt es ein Feld **Netto**. Trägt man Brutto und Netto ein, landet die Differenz (nach Quellensteuer und Gebühren) bei den Steuern; trägt man stattdessen die Steuern ein, wird Netto berechnet.
+- **Sparpläne:** Wertpapier, Sparrate, Gebühren, Ausführungstag im Monat (z. B. 1. oder 23.), Intervall (monatlich bis jährlich), Start und optional Ende. Fällige Ausführungen erscheinen im Tab **🔁 Sparpläne** (oben in der Depot-Ansicht steht ein Hinweis) mit Datum, Kurs und Stückzahl, vorbelegt mit dem Yahoo-Schlusskurs des Ausführungstages. Nach dem Abgleich mit der Abrechnung bucht ein Klick den Kauf (Notiz „Sparplan“); schon anders erfasste Termine lassen sich überspringen. Sparpläne lassen sich pausieren (Termine in der Pause werden nicht nachgeholt) und bleiben bei einem Import aus Portfolio Performance erhalten.
 - **Dividenden & Kosten:** Dividenden (brutto und netto), Steuern und Gebühren pro Jahr als Diagramm und Tabelle. Mit dem Jahresfilter sieht man ein Jahr aufgeteilt nach Monat und nach Wertpapier.
 - **Buchung erfassen:** Im Feld „Wertpapier aus dem Depot oder neu suchen“ ein schon erfasstes Wertpapier wählen oder über „🔎 Neues Wertpapier suchen“ per Name, Ticker, ISIN oder WKN suchen und die Werte von der Abrechnung übernehmen. Deutsche WKN werden automatisch in die ISIN umgerechnet; ausländische Wertpapiere (z. B. irische ETFs) findet man über ISIN oder Namen. Wurde nach ISIN/WKN gesucht, werden sie gespeichert und in der Auswahlliste angezeigt. Ein Verkauf von mehr Stücken als vorhanden wird abgelehnt.
 - **Buchungen:** alle Buchungen mit Filter, zum Ändern oder Löschen.
@@ -160,6 +166,7 @@ python3 -m unittest discover -s tests
 | `portfolio_analysis.py` | Berechnungen fürs Portfolio |
 | `depot.py` | Oberfläche der Depot-Ansicht |
 | `depot_db.py` | Datenbank (SQLite) und Berechnungen fürs Depot |
+| `depot_analyse.py` | Interner Zinsfuß, Performance (TWR) und Drawdown fürs Depot |
 | `pp_import.py` | Übernahme der Buchungen aus Portfolio Performance |
 | `comparison.py` | Vergleich & Rangliste (Watchlist und Portfolio) |
 | `fx.py` | tagesgenaue Umrechnung in EUR für die Watchlists |

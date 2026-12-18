@@ -11,7 +11,9 @@ import plotly.graph_objects as go
 import streamlit as st
 import yfinance as yf
 
+import depot_analyse as da
 import depot_db as db
+import portfolio_analysis as pa
 import pp_import
 from depot_db import DIVIDENDE, KAUF, VERKAUF, BuchungsFehler
 from ticker_search import ist_wkn, kennungen_aus_suchbegriff, wkn_zu_isin
@@ -59,6 +61,20 @@ def _aktueller_kurs(ticker, load_stock_data):
     return float(close.iloc[-1]) if not close.empty else None
 
 
+def _kursverlauf(ticker, ab, load_stock_data):
+    """Tägliche Schlusskurse in EUR ab dem Tag ab (Series ohne Zeitzone) oder None."""
+    tage = (date.today() - date.fromisoformat(str(ab))).days
+    period = "max" if tage > 3640 else pa.yf_period_for(ab)
+    try:
+        hist, info = load_stock_data(ticker, period)
+    except Exception:
+        return None
+    if hist.empty or info.get("currency") != "EUR":
+        return None
+    close = pa.to_daily_index(hist["Close"].dropna())
+    return close if not close.empty else None
+
+
 # ---------------------------------------------------------------------------
 # Tab: Bestand
 # ---------------------------------------------------------------------------
@@ -84,8 +100,10 @@ def _tab_bestand(conn, load_stock_data):
             zeile["gewinn"] = zeile["kurswert"] - p["einstand"] if kurs is not None else None
             zeile["gewinn_pct"] = (zeile["gewinn"] / p["einstand"] * 100
                                    if kurs is not None and p["einstand"] > 0 else None)
+            zeile["izf"] = _izf_pct([b for b in alle if b["wertpapier_id"] == wp_id], zeile["kurswert"])
             offen.append(zeile)
         else:
+            zeile["izf"] = _izf_pct([b for b in alle if b["wertpapier_id"] == wp_id], 0.0)
             geschlossen.append(zeile)
 
     if ohne_kurs:
@@ -117,6 +135,12 @@ def _tab_bestand(conn, load_stock_data):
     c[2].metric("Gebühren / Steuern gesamt", f"{_eur(kosten)} / {_eur(steuern)}",
                 help="Alle Gebühren (auch beim Kauf) und alle Steuern inkl. Quellensteuer.")
 
+    # Interner Zinsfuß und Gesamtgewinn: ohne Positionen, deren Wert unbekannt ist
+    mit_wert = [b for b in alle if papiere[b["wertpapier_id"]]["ticker"] not in ohne_kurs]
+    izf = _izf_pct(mit_wert, kurswert)
+    gewinn = da.gesamtgewinn(mit_wert, kurswert)
+    _entwicklung(alle, papiere, izf, gewinn, load_stock_data)
+
     st.markdown("#### Offene Positionen")
     if offen:
         df = pd.DataFrame([{
@@ -127,6 +151,7 @@ def _tab_bestand(conn, load_stock_data):
             "Gewinn €": z["gewinn"], "Gewinn %": z["gewinn_pct"],
             "Anteil %": (z["kurswert"] / kurswert * 100) if z["kurswert"] and kurswert else None,
             "Dividenden netto €": z["dividenden_netto"], "Realisiert €": z["realisiert"],
+            "IZF % p.a.": z["izf"],
             "Erster Kauf": pd.to_datetime(z["erster_kauf"]),
         } for z in offen]).sort_values("Kurswert €", ascending=False, na_position="last")
         st.dataframe(df, hide_index=True, width="stretch", column_config={
@@ -140,6 +165,7 @@ def _tab_bestand(conn, load_stock_data):
             "Anteil %": st.column_config.NumberColumn(format="%.1f %%"),
             "Dividenden netto €": st.column_config.NumberColumn(format="%.2f"),
             "Realisiert €": st.column_config.NumberColumn(format="%+.2f"),
+            "IZF % p.a.": st.column_config.NumberColumn(format="%+.2f %%", help=_IZF_HILFE),
             "Erster Kauf": st.column_config.DateColumn(format="DD.MM.YYYY"),
         })
     else:
@@ -150,9 +176,10 @@ def _tab_bestand(conn, load_stock_data):
             df = pd.DataFrame([{
                 "Wertpapier": z["Wertpapier"], "Ticker": z["Ticker"],
                 "Realisiert €": z["realisiert"], "Dividenden netto €": z["dividenden_netto"],
-                "Steuern €": z["steuern"] + z["quellensteuer"],
+                "Steuern €": z["steuern"] + z["quellensteuer"], "IZF % p.a.": z["izf"],
             } for z in geschlossen])
             st.dataframe(df, hide_index=True, width="stretch", column_config={
+                "IZF % p.a.": st.column_config.NumberColumn(format="%+.2f %%", help=_IZF_HILFE),
                 "Realisiert €": st.column_config.NumberColumn(format="%+.2f"),
                 "Dividenden netto €": st.column_config.NumberColumn(format="%.2f"),
                 "Steuern €": st.column_config.NumberColumn(format="%.2f"),
@@ -163,6 +190,144 @@ def _tab_bestand(conn, load_stock_data):
     st.caption("Einstand = Kurswert der noch gehaltenen Stücke plus anteilige Kaufgebühren, "
                "nach FIFO (zuerst gekaufte Stücke werden zuerst verkauft). Kurse von Yahoo "
                "Finance, tagesgenau in EUR umgerechnet.")
+
+
+_IZF_HILFE = ("Interner Zinsfuß: persönliche Rendite pro Jahr. Berücksichtigt, wann wie viel Geld "
+              "investiert war, inklusive Gebühren, Steuern, Verkäufen und Netto-Dividenden. Bei "
+              "kurzer Haltedauer (unter einem Jahr) schwankt der hochgerechnete Wert stark.")
+_TWR_HILFE = ("Zeitgewichtete Rendite (TWR): Wertentwicklung der Anlagen, bei der Käufe, Verkäufe "
+              "und Dividenden herausgerechnet sind. Unabhängig davon, wann wie viel Geld im Depot war.")
+
+
+def _izf_pct(buchungen, endwert):
+    """Interner Zinsfuß in % p.a. oder None."""
+    zins = da.xirr(da.zahlungen(buchungen, endwert))
+    return zins * 100 if zins is not None else None
+
+
+def _pct_oder_na(value, vorzeichen=True):
+    if value is None:
+        return "N/A"
+    return (f"{value:+.2f} %" if vorzeichen else f"{value:.2f} %").replace(".", ",")
+
+
+def _rangeselector(fig):
+    fig.update_xaxes(rangeselector=dict(buttons=[
+        dict(count=1, label="1M", step="month", stepmode="backward"),
+        dict(count=6, label="6M", step="month", stepmode="backward"),
+        dict(count=1, label="YTD", step="year", stepmode="todate"),
+        dict(count=1, label="1J", step="year", stepmode="backward"),
+        dict(count=3, label="3J", step="year", stepmode="backward"),
+        dict(label="Max", step="all")]))
+
+
+def _entwicklung(alle, papiere, izf, gewinn, load_stock_data):
+    """Kennzahlen (IZF, Performance, Drawdown) und Charts zur Depotentwicklung."""
+    erster = {}
+    for b in alle:
+        erster.setdefault(b["wertpapier_id"], b["datum"])
+    with st.spinner("Lade Kursverläufe …"):
+        kurse = {wp: _kursverlauf(papiere[wp]["ticker"], ab, load_stock_data)
+                 for wp, ab in erster.items()}
+    fehlen = [papiere[wp]["ticker"] for wp, k in kurse.items() if k is None]
+    verlauf = da.depot_verlauf(alle, kurse)
+    k = da.kennzahlen(verlauf)
+
+    c = st.columns(5)
+    c[0].metric("Interner Zinsfuß", _pct_oder_na(izf) + " p.a." if izf is not None else "N/A",
+                help=_IZF_HILFE)
+    c[1].metric("Performance (TWR)", _pct_oder_na(k["performance"]),
+                delta=(_pct_oder_na(k["performance_pa"]) + " p.a.") if k["performance_pa"] is not None else None,
+                help=_TWR_HILFE + " Die p.a.-Angabe erscheint ab einem Jahr.")
+    dd_hilfe = "Größter Rückgang des Performance-Index vom bisherigen Höchststand."
+    if k["max_drawdown_bis"] is not None:
+        dd_hilfe += (f" Hoch am {k['max_drawdown_von']:%d.%m.%Y}, Tief am "
+                     f"{k['max_drawdown_bis']:%d.%m.%Y}.")
+    c[2].metric("Max. Drawdown", _pct_oder_na(k["max_drawdown"]),
+                delta=(f"aktuell {_pct_oder_na(k['drawdown_aktuell'])}"
+                       if k["drawdown_aktuell"] is not None else None),
+                delta_color="off", delta_arrow="off", help=dd_hilfe)
+    c[3].metric("Volatilität p.a.", _pct_oder_na(k["volatilitaet"], vorzeichen=False),
+                help="Schwankung der täglichen Renditen, aufs Jahr hochgerechnet.")
+    c[4].metric("Gesamtgewinn", _eur(gewinn),
+                help="Depotwert plus Verkaufserlöse und Netto-Dividenden minus alle Käufe "
+                     "(inkl. Gebühren und Steuern).")
+
+    if verlauf.empty:
+        st.info("Für den Verlauf fehlen Kurse von Yahoo Finance.")
+        return
+    if fehlen:
+        st.caption("Ohne Kursverlauf und daher nicht im Chart enthalten: " + ", ".join(sorted(fehlen)))
+
+    t = st.tabs(["💰 Depotwert", "📈 Performance", "📉 Drawdown", "📅 Rendite pro Jahr"])
+    with t[0]:
+        fig = go.Figure()
+        fig.add_trace(go.Scatter(x=verlauf.index, y=verlauf["investiert"], name="Investiert (Käufe − Verkäufe)",
+                                 line=dict(color="#888", dash="dot", shape="hv"),
+                                 hovertemplate="%{x|%d.%m.%Y}: %{y:,.2f} €<extra>Investiert</extra>"))
+        fig.add_trace(go.Scatter(x=verlauf.index, y=verlauf["wert"], name="Depotwert",
+                                 line=dict(color="#1f77b4", width=2),
+                                 hovertemplate="%{x|%d.%m.%Y}: %{y:,.2f} €<extra>Depotwert</extra>"))
+        fig.update_layout(height=420, margin=dict(l=20, r=20, t=30, b=20), yaxis_title="EUR",
+                          hovermode="x unified",
+                          legend=dict(orientation="h", y=1.1, x=1, xanchor="right"))
+        _rangeselector(fig)
+        st.plotly_chart(fig, use_container_width=True)
+        st.caption("Depotwert zum Schlusskurs des Tages. Der Abstand zur gestrichelten Linie ist "
+                   "der Kursgewinn; Dividenden sind darin nicht enthalten.")
+    with t[1]:
+        perf = verlauf["index"] - 100
+        fig = go.Figure(go.Scatter(x=perf.index, y=perf, name="Performance", fill="tozeroy",
+                                   line=dict(color="#2ca02c", width=2),
+                                   hovertemplate="%{x|%d.%m.%Y}: %{y:+.2f} %<extra></extra>"))
+        fig.update_layout(height=420, margin=dict(l=20, r=20, t=30, b=20), yaxis_title="%",
+                          yaxis_ticksuffix=" %", showlegend=False)
+        _rangeselector(fig)
+        st.plotly_chart(fig, use_container_width=True)
+        c = st.columns(2)
+        c[0].metric("Bester Tag", _pct_oder_na(k["bester_tag"]))
+        c[1].metric("Schlechtester Tag", _pct_oder_na(k["schlechtester_tag"]))
+        st.caption(_TWR_HILFE + " Dividenden zählen als Ertrag.")
+    with t[2]:
+        dd = verlauf["drawdown"]
+        fig = go.Figure(go.Scatter(x=dd.index, y=dd, name="Drawdown", fill="tozeroy",
+                                   line=dict(color="#d62728", width=1.5),
+                                   hovertemplate="%{x|%d.%m.%Y}: %{y:.2f} %<extra></extra>"))
+        if k["max_drawdown_bis"] is not None:
+            fig.add_trace(go.Scatter(
+                x=[k["max_drawdown_bis"]], y=[k["max_drawdown"]], mode="markers+text",
+                marker=dict(color="#d62728", size=10), text=[f"Max. {_pct_oder_na(k['max_drawdown'])}"],
+                textposition="bottom center", hoverinfo="skip"))
+        fig.update_layout(height=380, margin=dict(l=20, r=20, t=30, b=20), yaxis_title="%",
+                          yaxis_ticksuffix=" %", showlegend=False)
+        _rangeselector(fig)
+        st.plotly_chart(fig, use_container_width=True)
+        phasen = da.drawdown_phasen(verlauf)
+        if phasen:
+            st.markdown("##### Größte Rückgänge")
+            st.dataframe(pd.DataFrame([{
+                "Rückgang %": p["drawdown"], "Hoch": p["hoch"], "Tief": p["tief"],
+                "Tage bis Tief": p["tage_bis_tief"], "Erholt am": p["erholt"],
+                "Tage bis erholt": p["tage_bis_erholt"],
+            } for p in phasen]), hide_index=True, width="stretch", column_config={
+                "Rückgang %": st.column_config.NumberColumn(format="%.2f %%"),
+                "Hoch": st.column_config.DateColumn(format="DD.MM.YYYY"),
+                "Tief": st.column_config.DateColumn(format="DD.MM.YYYY"),
+                "Erholt am": st.column_config.DateColumn(format="DD.MM.YYYY"),
+            })
+        st.caption("Abstand des Performance-Index (TWR) zum bisherigen Höchststand. Zukäufe, z. B. "
+                   "per Sparplan, verdecken so keinen Kursrückgang.")
+    with t[3]:
+        jahre = da.rendite_pro_jahr(verlauf)
+        fig = go.Figure(go.Bar(
+            x=[str(j) for j in jahre.index], y=jahre.values,
+            marker_color=["#2ca02c" if v >= 0 else "#d62728" for v in jahre.values],
+            text=[_pct_oder_na(v) for v in jahre.values], textposition="outside",
+            hovertemplate="%{x}: %{y:+.2f} %<extra></extra>"))
+        fig.update_layout(height=360, margin=dict(l=20, r=20, t=30, b=20), yaxis_title="%",
+                          yaxis_ticksuffix=" %", xaxis_type="category", showlegend=False)
+        st.plotly_chart(fig, use_container_width=True)
+        st.caption("Performance (TWR) je Kalenderjahr; das erste und das laufende Jahr nur anteilig.")
 
 
 def _ticker_aendern(conn, papiere, positionen, ohne_kurs, load_stock_data):
@@ -308,6 +473,35 @@ def _tab_ertraege(conn):
 # Eingabefelder für Buchungen (Erfassen und Bearbeiten)
 # ---------------------------------------------------------------------------
 
+def _zahl(col, label, key, start=0.0, **kw):
+    """Zahlenfeld, dessen Wert im Session State liegt (für verknüpfte Felder).
+
+    Der Startwert wird nur beim ersten Anzeigen gesetzt; danach können
+    Callbacks den Wert ändern, ohne dass Streamlit warnt.
+    """
+    if key not in st.session_state:
+        st.session_state[key] = float(start or 0)
+    kw.setdefault("min_value", 0.0)
+    return col.number_input(label, key=key, **kw)
+
+
+def _dividende_rechnen(prefix, quelle=None):
+    """Hält Netto und Steuern einer Dividende stimmig.
+
+    Wurde zuletzt Netto eingegeben, ergeben sich die Steuern als Differenz;
+    sonst wird Netto aus Brutto minus Abzügen berechnet.
+    """
+    ss = st.session_state
+    if quelle:
+        ss[f"{prefix}_modus"] = quelle
+    werte = {"brutto": ss.get(f"{prefix}_betrag", 0.0), "gebuehren": ss.get(f"{prefix}_gebuehren", 0.0),
+             "quellensteuer": ss.get(f"{prefix}_qst", 0.0)}
+    if ss.get(f"{prefix}_modus") == "netto":
+        _, ss[f"{prefix}_steuern"] = db.dividende_aufteilen(netto=ss.get(f"{prefix}_netto", 0.0), **werte)
+    else:
+        ss[f"{prefix}_netto"], _ = db.dividende_aufteilen(steuern=ss.get(f"{prefix}_steuern", 0.0), **werte)
+
+
 def _buchungsfelder(art, prefix, vorgabe=None, bestand=None):
     """Zeichnet die Eingabefelder und gibt die Werte als dict zurück.
 
@@ -320,33 +514,45 @@ def _buchungsfelder(art, prefix, vorgabe=None, bestand=None):
     datum = c[0].date_input("Datum", value=date.fromisoformat(v["datum"]) if v else date.today(),
                             min_value=date(1990, 1, 1), max_value=date.today(),
                             format="DD.MM.YYYY", key=f"{prefix}_datum")
-    if art == DIVIDENDE:
-        stueck_vorschlag = v.get("stueck") if vorgabe else bestand
-        stueck = c[1].number_input("Stück (optional)", min_value=0.0, value=float(stueck_vorschlag or 0),
-                                   step=1.0, format="%.6f", key=f"{prefix}_stueck",
-                                   help="Stückzahl am Ex-Tag, nur zur Information.")
-        betrag = c[2].number_input("Dividende brutto €", min_value=0.0,
-                                   value=float(v.get("betrag") or 0), step=1.0, format="%.2f",
-                                   key=f"{prefix}_betrag")
-    else:
-        stueck = c[1].number_input("Stück", min_value=0.0, value=float(v.get("stueck") or 0),
-                                   step=1.0, format="%.6f", key=f"{prefix}_stueck")
-        betrag = c[2].number_input("Kurswert €", min_value=0.0, value=float(v.get("betrag") or 0),
-                                   step=10.0, format="%.2f", key=f"{prefix}_betrag",
-                                   help="Stück × Kurs laut Abrechnung, ohne Gebühren und Steuern.")
-    c = st.columns(3)
-    gebuehren = c[0].number_input("Gebühren €", min_value=0.0, value=float(v.get("gebuehren") or 0),
-                                  step=1.0, format="%.2f", key=f"{prefix}_gebuehren",
-                                  help="Provision, Börsenplatzentgelt, Fremdspesen.")
-    steuern = c[1].number_input("Steuern €", min_value=0.0, value=float(v.get("steuern") or 0),
-                                step=1.0, format="%.2f", key=f"{prefix}_steuern",
-                                help="Abgeltungsteuer, Solidaritätszuschlag und ggf. Kirchensteuer.")
     quellensteuer = 0.0
     if art == DIVIDENDE:
-        quellensteuer = c[2].number_input("Quellensteuer €", min_value=0.0,
-                                          value=float(v.get("quellensteuer") or 0), step=1.0,
-                                          format="%.2f", key=f"{prefix}_qst",
-                                          help="Im Ausland einbehaltene Steuer, z. B. 15 % bei US-Aktien.")
+        neu_rechnen = {"on_change": _dividende_rechnen, "args": (prefix,)}
+        stueck_vorschlag = v.get("stueck") if vorgabe else bestand
+        stueck = _zahl(c[1], "Stück (optional)", f"{prefix}_stueck", stueck_vorschlag,
+                       step=1.0, format="%.6f", help="Stückzahl am Ex-Tag, nur zur Information.")
+        betrag = _zahl(c[2], "Dividende brutto €", f"{prefix}_betrag", v.get("betrag"),
+                       step=1.0, format="%.2f", **neu_rechnen)
+        c = st.columns(4)
+        quellensteuer = _zahl(c[0], "Quellensteuer €", f"{prefix}_qst", v.get("quellensteuer"),
+                              step=1.0, format="%.2f", **neu_rechnen,
+                              help="Im Ausland einbehaltene Steuer, z. B. 15 % bei US-Aktien.")
+        gebuehren = _zahl(c[1], "Gebühren €", f"{prefix}_gebuehren", v.get("gebuehren"),
+                          step=1.0, format="%.2f", **neu_rechnen)
+        steuern = _zahl(c[2], "Steuern €", f"{prefix}_steuern", v.get("steuern"),
+                        step=1.0, format="%.2f", on_change=_dividende_rechnen, args=(prefix, "steuern"),
+                        help="Abgeltungsteuer, Solidaritätszuschlag und ggf. Kirchensteuer. "
+                             "Wird berechnet, wenn du Netto einträgst.")
+        netto = _zahl(c[3], "Dividende netto €", f"{prefix}_netto",
+                      db.netto_dividende(v) if vorgabe else 0.0,
+                      step=1.0, format="%.2f", on_change=_dividende_rechnen, args=(prefix, "netto"),
+                      help="Gutschrift laut Abrechnung. Trägst du Netto ein, landet die Differenz "
+                           "zu Brutto (nach Quellensteuer und Gebühren) bei den Steuern.")
+        rest = betrag - netto - quellensteuer - gebuehren - steuern
+        if betrag > 0 and abs(rest) > 0.005:
+            st.warning(f"Brutto minus Abzüge ergibt {_eur(betrag - quellensteuer - gebuehren - steuern)}, "
+                       f"eingetragen sind {_eur(netto)} netto. Bitte die Beträge prüfen.")
+        else:
+            st.caption("Netto eintragen → Steuern = Brutto − Netto − Quellensteuer − Gebühren. "
+                       "Steuern eintragen → Netto wird berechnet.")
+    else:
+        stueck = _zahl(c[1], "Stück", f"{prefix}_stueck", v.get("stueck"), step=1.0, format="%.6f")
+        betrag = _zahl(c[2], "Kurswert €", f"{prefix}_betrag", v.get("betrag"), step=10.0,
+                       format="%.2f", help="Stück × Kurs laut Abrechnung, ohne Gebühren und Steuern.")
+        c = st.columns(3)
+        gebuehren = _zahl(c[0], "Gebühren €", f"{prefix}_gebuehren", v.get("gebuehren"), step=1.0,
+                          format="%.2f", help="Provision, Börsenplatzentgelt, Fremdspesen.")
+        steuern = _zahl(c[1], "Steuern €", f"{prefix}_steuern", v.get("steuern"), step=1.0,
+                        format="%.2f", help="Abgeltungsteuer, Solidaritätszuschlag und ggf. Kirchensteuer.")
     notiz = st.text_input("Notiz (optional)", value=v.get("notiz") or "", key=f"{prefix}_notiz")
 
     # Zusammenfassung wie auf der Abrechnung
@@ -356,8 +562,6 @@ def _buchungsfelder(art, prefix, vorgabe=None, bestand=None):
     elif art == VERKAUF and betrag > 0:
         kurs = f", Kurs {_eur(betrag / stueck)}" if stueck > 0 else ""
         st.caption(f"Gutschrift: **{_eur(betrag - gebuehren - steuern)}**{kurs}")
-    elif art == DIVIDENDE and betrag > 0:
-        st.caption(f"Netto-Gutschrift: **{_eur(betrag - gebuehren - steuern - quellensteuer)}**")
 
     return {"datum": datum, "stueck": stueck if stueck > 0 else None, "betrag": betrag,
             "gebuehren": gebuehren, "steuern": steuern, "quellensteuer": quellensteuer,
@@ -586,6 +790,248 @@ def _tab_buchungen(conn):
 
 
 # ---------------------------------------------------------------------------
+# Tab: Sparpläne
+# ---------------------------------------------------------------------------
+
+def _datum_de(value):
+    return date.fromisoformat(str(value)).strftime("%d.%m.%Y") if value else ""
+
+
+def _sparplan_rechnen(key, quelle):
+    """Hält Sparrate, Kurs und Stück einer Ausführung stimmig."""
+    ss = st.session_state
+    betrag, kurs, stueck = ss[f"{key}_betrag"], ss[f"{key}_kurs"], ss[f"{key}_stueck"]
+    if quelle == "stueck":
+        if stueck > 0:
+            ss[f"{key}_kurs"] = round(betrag / stueck, 4)
+    elif kurs > 0:
+        ss[f"{key}_stueck"] = round(betrag / kurs, 6)
+
+
+def _ausfuehrung_vorschlag(f, load_stock_data):
+    """Vorschlag für Ausführungstag und Kurs einer fälligen Ausführung."""
+    soll = date.fromisoformat(f["soll_datum"])
+    tag = min(da.naechster_handelstag(soll), date.today())
+    kurs_tag, kurs = da.kurs_am(_kursverlauf(f["ticker"], soll, load_stock_data), tag)
+    if kurs_tag is not None and kurs_tag >= soll:
+        tag = kurs_tag
+    return tag, kurs_tag, kurs
+
+
+def _faellige_bestaetigen(conn, faellig, load_stock_data):
+    n = _nonce("spar")
+    st.caption("Diese Ausführungen sind fällig. Datum, Sparrate, Kurs und Stück sind mit dem "
+               "Schlusskurs von Yahoo vorbelegt; bitte mit der Abrechnung abgleichen und dann buchen. "
+               "Schon anders erfasste Ausführungen (z. B. per Import) einfach überspringen.")
+    zeilen = []
+    for f in faellig:
+        key = f"dp_sp_{f['sparplan_id']}_{f['soll_datum']}_{n}"
+        if f"{key}_kurs" not in st.session_state:
+            tag, kurs_tag, kurs = _ausfuehrung_vorschlag(f, load_stock_data)
+            st.session_state[f"{key}_datum"] = tag
+            st.session_state[f"{key}_kurs"] = round(kurs, 4) if kurs else 0.0
+            st.session_state[f"{key}_stueck"] = round(f["betrag"] / kurs, 6) if kurs else 0.0
+            st.session_state[f"{key}_kurs_info"] = (
+                f"Schlusskurs vom {kurs_tag:%d.%m.%Y} (Yahoo)" if kurs else
+                "Kein Kurs von Yahoo, bitte Kurs oder Stück eintragen.")
+        with st.container(border=True):
+            st.markdown(f"**{f['name']}** ({f['ticker']}) · Termin {_datum_de(f['soll_datum'])} · "
+                        f"Sparrate {_eur(f['betrag'])}")
+            c = st.columns([2, 2, 2, 2, 2, 1.4, 1.4], vertical_alignment="bottom")
+            c[0].date_input("Datum", min_value=date(1990, 1, 1), max_value=date.today(),
+                            format="DD.MM.YYYY", key=f"{key}_datum")
+            rechnen = {"on_change": _sparplan_rechnen}
+            _zahl(c[1], "Sparrate €", f"{key}_betrag", f["betrag"], step=1.0, format="%.2f",
+                  args=(key, "betrag"), **rechnen)
+            _zahl(c[2], "Kurs €", f"{key}_kurs", 0.0, step=0.01, format="%.4f",
+                  args=(key, "kurs"), **rechnen)
+            _zahl(c[3], "Stück", f"{key}_stueck", 0.0, step=0.001, format="%.6f",
+                  args=(key, "stueck"), **rechnen)
+            _zahl(c[4], "Gebühren €", f"{key}_gebuehren", f["gebuehren"], step=0.5, format="%.2f")
+            buchen = c[5].button("✅ Buchen", key=f"{key}_buchen", width="stretch")
+            skip = c[6].button("⏭️ Überspringen", key=f"{key}_skip", width="stretch")
+            st.caption(st.session_state[f"{key}_kurs_info"])
+        zeilen.append((f, key))
+        if buchen and _ausfuehrung_buchen(conn, f, key):
+            _merke_meldung(f"Sparplan-Ausführung {f['name']} vom {_datum_de(f['soll_datum'])} gebucht.")
+            _reset("spar")
+            st.rerun()
+        if skip:
+            db.sparplan_ueberspringen(conn, f["sparplan_id"], f["soll_datum"])
+            _merke_meldung(f"Ausführung {f['name']} vom {_datum_de(f['soll_datum'])} übersprungen.")
+            _reset("spar")
+            st.rerun()
+
+    if len(zeilen) > 1 and st.button(f"✅ Alle {len(zeilen)} buchen", type="primary", key=f"dp_sp_alle_{n}"):
+        gebucht = sum(_ausfuehrung_buchen(conn, f, key) for f, key in zeilen)
+        _merke_meldung(f"{gebucht} von {len(zeilen)} Sparplan-Ausführungen gebucht.")
+        _reset("spar")
+        st.rerun()
+
+
+def _ausfuehrung_buchen(conn, f, key):
+    """Bucht eine Ausführung mit den Werten aus den Eingabefeldern. True bei Erfolg."""
+    ss = st.session_state
+    try:
+        if ss[f"{key}_stueck"] <= 0:
+            raise BuchungsFehler("Bitte Kurs oder Stückzahl eintragen.")
+        db.sparplan_ausfuehren(conn, f["sparplan_id"], f["soll_datum"], ss[f"{key}_datum"],
+                               stueck=ss[f"{key}_stueck"], betrag=ss[f"{key}_betrag"],
+                               gebuehren=ss[f"{key}_gebuehren"])
+    except BuchungsFehler as exc:
+        st.error(f"{f['name']} ({_datum_de(f['soll_datum'])}): {exc}")
+        return False
+    return True
+
+
+def _sparplan_status(p):
+    if not p["aktiv"]:
+        return "⏸️ pausiert"
+    if p["ende"] and date.fromisoformat(p["ende"]) < date.today():
+        return "⏹️ beendet"
+    return "▶️ aktiv"
+
+
+def _sparplan_felder(prefix, p=None):
+    """Eingabefelder eines Sparplans. Rückgabe: dict für sparplan_anlegen/-aendern."""
+    p = p or {}
+    c = st.columns(4)
+    betrag = c[0].number_input("Sparrate €", min_value=0.0, value=float(p.get("betrag") or 50.0),
+                               step=5.0, format="%.2f", key=f"{prefix}_betrag",
+                               help="Anlagebetrag je Ausführung (Kurswert).")
+    gebuehren = c[1].number_input("Gebühren je Ausführung €", min_value=0.0,
+                                  value=float(p.get("gebuehren") or 0.0), step=0.5, format="%.2f",
+                                  key=f"{prefix}_gebuehren")
+    tag = c[2].number_input("Ausführungstag im Monat", min_value=1, max_value=31,
+                            value=int(p.get("tag") or 1), step=1, key=f"{prefix}_tag",
+                            help="z. B. 1 oder 23. Gibt es den Tag im Monat nicht (31.), gilt der "
+                                 "Monatsletzte. Fällt er aufs Wochenende, wird der nächste "
+                                 "Handelstag vorgeschlagen.")
+    intervall = c[3].selectbox("Intervall", list(db.INTERVALLE), format_func=db.INTERVALLE.get,
+                               index=list(db.INTERVALLE).index(int(p.get("intervall") or 1)),
+                               key=f"{prefix}_intervall")
+    c = st.columns(4)
+    start = c[0].date_input("Erste Ausführung ab",
+                            value=date.fromisoformat(p["start"]) if p.get("start") else date.today(),
+                            min_value=date(1990, 1, 1), format="DD.MM.YYYY", key=f"{prefix}_start")
+    mit_ende = c[1].checkbox("Mit Enddatum", value=bool(p.get("ende")), key=f"{prefix}_mit_ende")
+    ende = None
+    if mit_ende:
+        ende = c[2].date_input("Letzte Ausführung bis",
+                               value=date.fromisoformat(p["ende"]) if p.get("ende") else date.today(),
+                               min_value=date(1990, 1, 1), format="DD.MM.YYYY", key=f"{prefix}_ende")
+    werte = {"betrag": betrag, "gebuehren": gebuehren, "tag": int(tag), "intervall": intervall,
+             "start": start, "ende": ende}
+    vorschau = {"tag": int(tag), "intervall": intervall, "start": start.isoformat(),
+                "ende": ende.isoformat() if ende else None, "aktiv": 1}
+    termine = db.sparplan_termine(vorschau, date.today())
+    naechster = db.naechster_termin(vorschau)
+    info = f"Nächste Ausführung: {naechster:%d.%m.%Y}" if naechster else "Keine weitere Ausführung."
+    if termine and not p:
+        info += (f" · {len(termine)} Termin(e) bis heute werden als fällig vorgeschlagen "
+                 "(einzeln buchen oder überspringen).")
+    st.caption(info)
+    return werte
+
+
+def _sparplan_neu(conn):
+    n = _nonce("sp_neu")
+    prefix = f"dp_spneu_{n}"
+    papiere = db.wertpapiere(conn)
+    wahl_neu = "🔎 Neues Wertpapier suchen"
+    namen = {w["id"]: _wertpapier_label(w) for w in papiere}
+    auswahl = st.selectbox("Wertpapier", [wahl_neu] + list(namen), format_func=lambda o: namen.get(o, o),
+                           index=1 if namen else 0, key=f"{prefix}_wp")
+    neu = None
+    if auswahl == wahl_neu:
+        neu = _wertpapier_suche(prefix)
+        if neu is None:
+            return
+    werte = _sparplan_felder(prefix)
+    if st.button("💾 Sparplan anlegen", type="primary", key=f"{prefix}_speichern"):
+        try:
+            wp_id = auswahl
+            if neu is not None:
+                wp_id = db.wertpapier_anlegen(conn, neu[0], neu[1], neu[2], isin=neu[3], wkn=neu[4])
+            db.sparplan_anlegen(conn, wp_id, **werte)
+        except BuchungsFehler as exc:
+            st.error(str(exc))
+            return
+        _merke_meldung("Sparplan angelegt.")
+        _reset("sp_neu")
+        st.rerun()
+
+
+def _sparplan_bearbeiten(conn, plaene):
+    labels = {p["id"]: f"{p['name']} ({p['ticker']}) · {_eur(p['betrag'])} am {p['tag']}. · "
+                       f"{db.INTERVALLE[p['intervall']]} · {_sparplan_status(p)}" for p in plaene}
+    pid = st.selectbox("Sparplan", list(labels), format_func=labels.get, key="dp_sp_edit_wahl")
+    p = next(x for x in plaene if x["id"] == pid)
+    prefix = f"dp_spedit_{pid}_{_nonce('sp_edit')}"
+    werte = _sparplan_felder(prefix, p)
+    c = st.columns([1.3, 1.3, 1, 2])
+    if c[0].button("💾 Änderungen speichern", key=f"{prefix}_speichern"):
+        try:
+            db.sparplan_aendern(conn, pid, **werte)
+        except BuchungsFehler as exc:
+            st.error(str(exc))
+        else:
+            _merke_meldung("Sparplan geändert.")
+            _reset("sp_edit")
+            st.rerun()
+    if c[1].button("▶️ Fortsetzen" if not p["aktiv"] else "⏸️ Pausieren", key=f"{prefix}_pause",
+                   help="Termine während der Pause werden nicht nachgeholt."):
+        db.sparplan_aktiv_setzen(conn, pid, not p["aktiv"])
+        _merke_meldung("Sparplan fortgesetzt." if not p["aktiv"] else "Sparplan pausiert.")
+        _reset("sp_edit")
+        st.rerun()
+    sicher = c[3].checkbox("Ja, Sparplan löschen", key=f"{prefix}_sicher",
+                           help="Bereits gebuchte Käufe bleiben erhalten.")
+    if c[2].button("🗑️ Löschen", disabled=not sicher, key=f"{prefix}_loeschen"):
+        db.sparplan_loeschen(conn, pid)
+        _merke_meldung("Sparplan gelöscht. Die gebuchten Käufe bleiben erhalten.")
+        _reset("sp_edit")
+        st.rerun()
+
+
+def _tab_sparplaene(conn, load_stock_data):
+    st.markdown("#### Fällige Ausführungen")
+    faellig = db.faellige_ausfuehrungen(conn)
+    if faellig:
+        _faellige_bestaetigen(conn, faellig, load_stock_data)
+    else:
+        st.caption("Keine fälligen Ausführungen. Am Ausführungstag erscheinen sie hier zum Bestätigen.")
+
+    plaene = db.sparplaene(conn)
+    st.markdown("#### Meine Sparpläne")
+    if plaene:
+        df = pd.DataFrame([{
+            "Wertpapier": f"{p['name']} ({p['ticker']})", "Sparrate €": p["betrag"],
+            "Gebühren €": p["gebuehren"], "Ausführung": f"am {p['tag']}., {db.INTERVALLE[p['intervall']]}",
+            "Start": _datum_de(p["start"]), "Ende": _datum_de(p["ende"]) or "–",
+            "Status": _sparplan_status(p),
+            "Nächste": _datum_de(db.naechster_termin(p)) or "–",
+            "Gebucht": p["gebucht"],
+        } for p in plaene])
+        st.dataframe(df, hide_index=True, width="stretch", column_config={
+            "Sparrate €": st.column_config.NumberColumn(format="%.2f"),
+            "Gebühren €": st.column_config.NumberColumn(format="%.2f"),
+            "Nächste": st.column_config.TextColumn(help="Nächste Ausführung"),
+            "Gebucht": st.column_config.NumberColumn(help="Anzahl gebuchter Ausführungen"),
+        })
+        st.caption(f"Summe aktiver Sparraten pro Monat: "
+                   f"{_eur(sum(p['betrag'] / p['intervall'] for p in plaene if _sparplan_status(p) == '▶️ aktiv'))}")
+    else:
+        st.caption("Noch keine Sparpläne.")
+
+    with st.expander("➕ Neuer Sparplan", expanded=not plaene):
+        _sparplan_neu(conn)
+    if plaene:
+        with st.expander("✏️ Sparplan bearbeiten, pausieren oder löschen"):
+            _sparplan_bearbeiten(conn, plaene)
+
+
+# ---------------------------------------------------------------------------
 # Einstieg
 # ---------------------------------------------------------------------------
 
@@ -594,6 +1040,7 @@ def show_depot(load_stock_data):
     # Fester Platz für Meldungen: Ein Element, das nur manchmal vor den Tabs steht,
     # würde die Tabs neu aufbauen und auf den ersten Tab zurückspringen lassen.
     meldung_slot = st.empty()
+    hinweis_slot = st.empty()
     meldung = st.session_state.pop("dp_meldung", None)
     if meldung:
         meldung_slot.success(meldung)
@@ -603,13 +1050,18 @@ def show_depot(load_stock_data):
         st.error(f"Die Depot-Datenbank konnte nicht geöffnet werden: {exc}")
         return
     try:
+        faellig = len(db.faellige_ausfuehrungen(conn))
+        if faellig:
+            hinweis_slot.info(f"🔁 {faellig} Sparplan-Ausführung(en) warten auf Bestätigung: "
+                              "Tab **🔁 Sparpläne**.")
         # Mit key und on_change="rerun" merkt sich Streamlit den gewählten Tab (nach dem
         # Speichern bleibt man im Tab) und führt nur den Inhalt des offenen Tabs aus.
         tabs = st.tabs(["📊 Bestand", "💶 Dividenden & Kosten", "➕ Buchung erfassen",
-                        "📒 Buchungen"], key="dp_tabs", on_change="rerun")
+                        "🔁 Sparpläne", "📒 Buchungen"], key="dp_tabs", on_change="rerun")
         inhalte = (lambda: _tab_bestand(conn, load_stock_data),
                    lambda: _tab_ertraege(conn),
                    lambda: _tab_erfassen(conn),
+                   lambda: _tab_sparplaene(conn, load_stock_data),
                    lambda: _tab_buchungen(conn))
         for tab, inhalt in zip(tabs, inhalte):
             with tab:

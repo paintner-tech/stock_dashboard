@@ -301,6 +301,23 @@ class PPImportTestCase(unittest.TestCase):
         self.assertEqual(len(db.buchungen(conn)), 7)
         conn.close()
 
+    def test_schreiben_behaelt_sparplaene(self):
+        conn = db.connect(self.db_pfad)
+        vwrl = db.wertpapier_anlegen(conn, "VWRL.AS", "Vanguard")
+        fehlt = db.wertpapier_anlegen(conn, "NEU.DE", "Nicht in PP", isin="DE000NEU0001")
+        p1 = db.sparplan_anlegen(conn, vwrl, 100, 23, "2024-01-01")
+        p2 = db.sparplan_anlegen(conn, fehlt, 50, 1, "2024-01-01")
+        db.sparplan_ueberspringen(conn, p1, "2024-01-23")
+        pp.schreiben(conn, self.daten())
+        plaene = {p["id"]: p for p in db.sparplaene(conn)}
+        self.assertEqual(plaene[p1]["ticker"], "VWRL.AS")
+        self.assertEqual(plaene[p2]["ticker"], "NEU.DE")  # ohne Buchungen wieder angelegt
+        self.assertEqual(plaene[p2]["name"], "Nicht in PP")
+        erledigt = conn.execute("SELECT COUNT(*) FROM sparplan_ausfuehrungen").fetchone()[0]
+        self.assertEqual(erledigt, 1)
+        self.assertEqual(conn.execute("PRAGMA foreign_key_check").fetchall(), [])
+        conn.close()
+
     def test_schreiben_bei_fehler_unveraendert(self):
         conn = db.connect(self.db_pfad)
         wp = db.wertpapier_anlegen(conn, "X.DE", "X")
