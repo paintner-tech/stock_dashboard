@@ -112,6 +112,11 @@ def _stueck_aenderung(b):
 
 
 def depot_verlauf(buchungen, kurse, bis=None):
+    """Wie depot_verlauf_und_werte, nur der Verlauf des ganzen Depots."""
+    return depot_verlauf_und_werte(buchungen, kurse, bis)[0]
+
+
+def depot_verlauf_und_werte(buchungen, kurse, bis=None):
     """Täglicher Verlauf von Depotwert, Investiertem und Performance.
 
     buchungen: Liste wie aus depot_db.buchungen.
@@ -128,11 +133,14 @@ def depot_verlauf(buchungen, kurse, bis=None):
         index       Performance-Index, Start = 100
         drawdown    Abstand des Index zum bisherigen Höchststand in %
     Leer, wenn keine Daten vorliegen.
+
+    Zweiter Rückgabewert: DataFrame je Tag mit dem Wert jedes Wertpapiers
+    (Spalten: wertpapier_id), z. B. für den internen Zinsfuß je Position.
     """
     kurse = {wp: s.dropna() for wp, s in kurse.items() if s is not None and not s.dropna().empty}
     buchungen = [b for b in buchungen if b["wertpapier_id"] in kurse]
     if not buchungen:
-        return pd.DataFrame()
+        return pd.DataFrame(), pd.DataFrame()
 
     tage_buchung = pd.to_datetime([b["datum"] for b in buchungen])
     start = tage_buchung.min()
@@ -155,7 +163,8 @@ def depot_verlauf(buchungen, kurse, bis=None):
         if b["art"] != DIVIDENDE:
             investiert.loc[tag] -= zahlung(b)
     bestand = aenderung.cumsum().clip(lower=0)
-    wert = (bestand * preise).sum(axis=1)
+    werte = bestand * preise
+    wert = werte.sum(axis=1)
 
     # Tagesrendite wie in Portfolio Performance (TTWROR): Zuflüsse zählen ab
     # Tagesbeginn, Abflüsse bis Tagesende. Rendite = (Wert + Abfluss) / (Vortag + Zufluss) - 1
@@ -168,7 +177,118 @@ def depot_verlauf(buchungen, kurse, bis=None):
         "wert": wert, "fluss": fluss, "investiert": investiert.cumsum(), "rendite": rendite,
         # Startwert 100 (das eingezahlte Geld) zählt als erster Höchststand
         "index": index, "drawdown": (index / index.cummax().clip(lower=100) - 1) * 100,
-    })
+    }), werte
+
+
+# ---------------------------------------------------------------------------
+# Zeiträume
+# ---------------------------------------------------------------------------
+
+ZEITRAEUME = ("YTD", "1J", "3J", "5J", "10J", "Max")
+_JAHRE = {"1J": 1, "3J": 3, "5J": 5, "10J": 10}
+
+
+def zeitraum(kuerzel, erster, letzter):
+    """Start und Ende eines Zeitraums als Timestamps (Start None = seit Beginn).
+
+    kuerzel: "YTD", "1J", "3J", "5J", "10J", "Max" oder ein Jahr (2024 / "2024").
+    Ein Zeitraum von n Jahren beginnt am Tag nach letzter minus n Jahre; die
+    Kennzahlen gehen vom Schlusskurs davor aus.
+    Rückgabe: (start, ende) oder None, wenn das Depot dafür zu jung ist
+    (Max und Jahre ab dem ersten Kauf gibt es immer).
+    """
+    erster, letzter = pd.Timestamp(erster).normalize(), pd.Timestamp(letzter).normalize()
+    k = str(kuerzel)
+    if k == "Max":
+        return None, letzter
+    if k.isdigit():
+        jahr = int(k)
+        if not erster.year <= jahr <= letzter.year:
+            return None
+        start = pd.Timestamp(year=jahr, month=1, day=1)
+        return (start if start > erster else None), min(pd.Timestamp(year=jahr, month=12, day=31), letzter)
+    if k == "YTD":
+        start = pd.Timestamp(year=letzter.year, month=1, day=1)
+    elif k in _JAHRE:
+        start = letzter - pd.DateOffset(years=_JAHRE[k]) + pd.Timedelta(days=1)
+    else:
+        raise ValueError(f"Unbekannter Zeitraum: {kuerzel}")
+    if start <= erster:
+        return None if k != "YTD" else (None, letzter)
+    return start, letzter
+
+
+def ausschnitt(verlauf, start=None, ende=None):
+    """Verlauf für einen Zeitraum: Performance-Index beginnt beim Schlusskurs
+    vor dem Start bei 100, Drawdown wird nur innerhalb des Zeitraums gemessen.
+
+    Das Ergebnis lässt sich wie ein ganzer Verlauf an kennzahlen(),
+    rendite_pro_jahr() und drawdown_phasen() geben.
+    """
+    if verlauf is None or verlauf.empty:
+        return verlauf
+    teil = verlauf
+    if start is not None:
+        teil = teil[teil.index >= pd.Timestamp(start)]
+    if ende is not None:
+        teil = teil[teil.index <= pd.Timestamp(ende)]
+    teil = teil.copy()
+    # Für die p.a.-Rechnung zählt der ganze Zeitraum, auch wenn er an einem Wochenende beginnt
+    teil.attrs["start"] = pd.Timestamp(start) if start is not None else None
+    teil.attrs["ende"] = pd.Timestamp(ende) if ende is not None else None
+    if teil.empty:
+        return teil
+    index = 100 * (1 + teil["rendite"]).cumprod()
+    teil["index"] = index
+    teil["drawdown"] = (index / index.cummax().clip(lower=100) - 1) * 100
+    return teil
+
+
+def _wert_vor(werte, start):
+    """Wert am letzten Tag vor start (0, wenn es keinen gibt)."""
+    vorher = werte[werte.index < pd.Timestamp(start)]
+    return float(vorher.iloc[-1]) if not vorher.empty else 0.0
+
+
+def _wert_bis(werte, ende):
+    bis = werte[werte.index <= pd.Timestamp(ende)] if ende is not None else werte
+    return float(bis.iloc[-1]) if not bis.empty else 0.0
+
+
+def zahlungen_zeitraum(buchungen, werte, start=None, ende=None):
+    """Zahlungsströme eines Zeitraums für den internen Zinsfuß.
+
+    Der Wert am Vortag des Starts zählt wie ein Kauf zu Beginn, der Wert am
+    Ende wie ein Verkauf. werte: Series je Tag (Depot oder ein Wertpapier).
+    """
+    ende = pd.Timestamp(ende) if ende is not None else werte.index[-1]
+    fluesse = []
+    if start is not None:
+        startwert = _wert_vor(werte, start)
+        if startwert:
+            fluesse.append(((pd.Timestamp(start) - pd.Timedelta(days=1)).date(), -startwert))
+    for b in buchungen:
+        tag = pd.Timestamp(b["datum"])
+        if (start is None or tag >= pd.Timestamp(start)) and tag <= ende:
+            fluesse.append((tag.date(), zahlung(b)))
+    endwert = _wert_bis(werte, ende)
+    if endwert:
+        fluesse.append((ende.date(), endwert))
+    return fluesse
+
+
+def izf_zeitraum(buchungen, werte, start=None, ende=None):
+    """Interner Zinsfuß p.a. (Dezimalzahl) für einen Zeitraum oder None."""
+    if werte is None or len(werte) == 0:
+        return None
+    return xirr(zahlungen_zeitraum(buchungen, werte, start, ende))
+
+
+def gewinn_zeitraum(buchungen, werte, start=None, ende=None):
+    """Gewinn in EUR im Zeitraum: Endwert - Startwert + Rückflüsse - Käufe."""
+    if werte is None or len(werte) == 0:
+        return None
+    return sum(b for _, b in zahlungen_zeitraum(buchungen, werte, start, ende))
 
 
 def kennzahlen(verlauf):
@@ -186,8 +306,11 @@ def kennzahlen(verlauf):
         return ergebnis
     index = verlauf["index"]
     ergebnis["performance"] = (index.iloc[-1] / 100 - 1) * 100
-    tage = (index.index[-1] - index.index[0]).days
-    if tage >= 350:
+    # Der Index startet beim Schlusskurs vor dem ersten Tag: ein Kalenderjahr hat 365 Tage
+    von = verlauf.attrs.get("start") or index.index[0]
+    bis = max(verlauf.attrs.get("ende") or index.index[-1], index.index[-1])
+    tage = (bis - von).days + 1
+    if tage >= 365:
         ergebnis["performance_pa"] = ((index.iloc[-1] / 100) ** (365.25 / tage) - 1) * 100
 
     # Nur Börsentage mit Bestand (Wochenend-Buchungen hätten Rendite 0)
