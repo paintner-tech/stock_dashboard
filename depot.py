@@ -117,11 +117,10 @@ def _tab_bestand(conn):
             zeile["gewinn"] = zeile["kurswert"] - p["einstand"] if kurs is not None else None
             zeile["gewinn_pct"] = (zeile["gewinn"] / p["einstand"] * 100
                                    if kurs is not None and p["einstand"] > 0 else None)
-            zeile["izf"] = _izf_pct([b for b in alle if b["wertpapier_id"] == wp_id], zeile["kurswert"])
             offen.append(zeile)
         else:
-            zeile["izf"] = _izf_pct([b for b in alle if b["wertpapier_id"] == wp_id], 0.0)
             geschlossen.append(zeile)
+        zeile["wp_id"] = wp_id
 
     if ohne_kurs:
         st.warning("Kein aktueller Kurs in EUR für: " + ", ".join(ohne_kurs) +
@@ -152,11 +151,15 @@ def _tab_bestand(conn):
     c[2].metric("Gebühren / Steuern gesamt", f"{_eur(kosten)} / {_eur(steuern)}",
                 help="Alle Gebühren (auch beim Kauf) und alle Steuern inkl. Quellensteuer.")
 
-    # Interner Zinsfuß und Gesamtgewinn: ohne Positionen, deren Wert unbekannt ist
-    mit_wert = [b for b in alle if papiere[b["wertpapier_id"]]["ticker"] not in ohne_kurs]
-    izf = _izf_pct(mit_wert, kurswert)
-    gewinn = da.gesamtgewinn(mit_wert, kurswert)
-    _entwicklung(alle, papiere, kurse, izf, gewinn)
+    # Kennzahlen und Charts für den gewählten Zeitraum; der IZF je Position gilt für denselben
+    start, ende, name, werte = _entwicklung(alle, papiere, kurse)
+    for z in offen + geschlossen:
+        wp = z["wp_id"]
+        z["izf"] = None
+        if wp in werte.columns:
+            zins = da.izf_zeitraum([b for b in alle if b["wertpapier_id"] == wp], werte[wp], start, ende)
+            z["izf"] = zins * 100 if zins is not None else None
+    izf_spalte = f"IZF % p.a. ({name})"
 
     st.markdown("#### Offene Positionen")
     if offen:
@@ -168,7 +171,7 @@ def _tab_bestand(conn):
             "Gewinn €": z["gewinn"], "Gewinn %": z["gewinn_pct"],
             "Anteil %": (z["kurswert"] / kurswert * 100) if z["kurswert"] and kurswert else None,
             "Dividenden netto €": z["dividenden_netto"], "Realisiert €": z["realisiert"],
-            "IZF % p.a.": z["izf"],
+            izf_spalte: z["izf"],
             "Erster Kauf": pd.to_datetime(z["erster_kauf"]),
         } for z in offen]).sort_values("Kurswert €", ascending=False, na_position="last")
         st.dataframe(df, hide_index=True, width="stretch", column_config={
@@ -182,7 +185,7 @@ def _tab_bestand(conn):
             "Anteil %": st.column_config.NumberColumn(format="%.1f %%"),
             "Dividenden netto €": st.column_config.NumberColumn(format="%.2f"),
             "Realisiert €": st.column_config.NumberColumn(format="%+.2f"),
-            "IZF % p.a.": st.column_config.NumberColumn(format="%+.2f %%", help=_IZF_HILFE),
+            izf_spalte: st.column_config.NumberColumn(format="%+.2f %%", help=_IZF_HILFE),
             "Erster Kauf": st.column_config.DateColumn(format="DD.MM.YYYY"),
         })
     else:
@@ -193,10 +196,10 @@ def _tab_bestand(conn):
             df = pd.DataFrame([{
                 "Wertpapier": z["Wertpapier"], "Ticker": z["Ticker"],
                 "Realisiert €": z["realisiert"], "Dividenden netto €": z["dividenden_netto"],
-                "Steuern €": z["steuern"] + z["quellensteuer"], "IZF % p.a.": z["izf"],
+                "Steuern €": z["steuern"] + z["quellensteuer"], izf_spalte: z["izf"],
             } for z in geschlossen])
             st.dataframe(df, hide_index=True, width="stretch", column_config={
-                "IZF % p.a.": st.column_config.NumberColumn(format="%+.2f %%", help=_IZF_HILFE),
+                izf_spalte: st.column_config.NumberColumn(format="%+.2f %%", help=_IZF_HILFE),
                 "Realisiert €": st.column_config.NumberColumn(format="%+.2f"),
                 "Dividenden netto €": st.column_config.NumberColumn(format="%.2f"),
                 "Steuern €": st.column_config.NumberColumn(format="%.2f"),
@@ -216,61 +219,122 @@ _TWR_HILFE = ("Zeitgewichtete Rendite (TWR): Wertentwicklung der Anlagen, bei de
               "und Dividenden herausgerechnet sind. Unabhängig davon, wann wie viel Geld im Depot war.")
 
 
-def _izf_pct(buchungen, endwert):
-    """Interner Zinsfuß in % p.a. oder None."""
-    zins = da.xirr(da.zahlungen(buchungen, endwert))
-    return zins * 100 if zins is not None else None
-
-
 def _pct_oder_na(value, vorzeichen=True):
     if value is None:
         return "N/A"
     return (f"{value:+.2f} %" if vorzeichen else f"{value:.2f} %").replace(".", ",")
 
 
-def _rangeselector(fig):
-    fig.update_xaxes(rangeselector=dict(buttons=[
-        dict(count=1, label="1M", step="month", stepmode="backward"),
-        dict(count=6, label="6M", step="month", stepmode="backward"),
-        dict(count=1, label="YTD", step="year", stepmode="todate"),
-        dict(count=1, label="1J", step="year", stepmode="backward"),
-        dict(count=3, label="3J", step="year", stepmode="backward"),
-        dict(label="Max", step="all")]))
+def _zeitraum_waehlen(erster, letzter):
+    """Auswahl des Zeitraums. Rückgabe: (start, ende, Name)."""
+    c = st.columns([2.6, 1, 3], vertical_alignment="bottom")
+    wahl = c[0].segmented_control("Zeitraum", list(da.ZEITRAEUME) + ["Jahr"], default="Max",
+                                  key="dp_zeitraum", help="Gilt für die Kennzahlen, die Charts "
+                                  "Depotwert, Performance und Drawdown und den IZF der Positionen.")
+    wahl = wahl or "Max"
+    if wahl == "Jahr":
+        jahre = list(range(letzter.year, erster.year - 1, -1))
+        wahl = c[1].selectbox("Jahr", jahre, key="dp_zeitraum_jahr", label_visibility="collapsed")
+    z = da.zeitraum(wahl, erster, letzter)
+    if z is None:
+        st.caption(f"Das Depot gibt es erst seit {erster:%d.%m.%Y}, gezeigt wird deshalb „Max“.")
+        return None, letzter, "Max"
+    return z[0], z[1], str(wahl)
 
 
-def _entwicklung(alle, papiere, kurse, izf, gewinn):
+def _zeitraum_text(start, ende, erster):
+    return f"{(start or erster):%d.%m.%Y} bis {ende:%d.%m.%Y}"
+
+
+def _zeitraum_tabelle(verlauf_ganz, buchungen, erster, letzter):
+    """Kennzahlen für alle Zeiträume und Kalenderjahre nebeneinander."""
+    zeilen = []
+    namen = [k for k in da.ZEITRAEUME] + [str(j) for j in range(letzter.year, erster.year - 1, -1)]
+    for name in namen:
+        z = da.zeitraum(name, erster, letzter)
+        if z is None:
+            continue
+        start, ende = z
+        teil = da.ausschnitt(verlauf_ganz, start, ende)
+        if teil is None or teil.empty:
+            continue
+        k = da.kennzahlen(teil)
+        zins = da.izf_zeitraum(buchungen, verlauf_ganz["wert"], start, ende)
+        zeilen.append({
+            "Zeitraum": name, "Von": start or erster, "Bis": ende,
+            "IZF % p.a.": zins * 100 if zins is not None else None,
+            "Performance %": k["performance"], "Performance % p.a.": k["performance_pa"],
+            "Max. Drawdown %": k["max_drawdown"], "Volatilität %": k["volatilitaet"],
+            "Gewinn €": da.gewinn_zeitraum(buchungen, verlauf_ganz["wert"], start, ende),
+        })
+    if not zeilen:
+        return
+    st.markdown("##### Übersicht nach Zeitraum")
+    df = pd.DataFrame(zeilen)
+    zahlen = [s for s in df.columns if s not in ("Zeitraum", "Von", "Bis")]
+    df[zahlen] = df[zahlen].astype(float)   # None -> leer statt "None"
+    st.dataframe(df, hide_index=True, width="stretch", column_config={
+        "Von": st.column_config.DateColumn(format="DD.MM.YYYY"),
+        "Bis": st.column_config.DateColumn(format="DD.MM.YYYY"),
+        "IZF % p.a.": st.column_config.NumberColumn(format="%+.2f %%", help=_IZF_HILFE),
+        "Performance %": st.column_config.NumberColumn(format="%+.2f %%", help=_TWR_HILFE),
+        "Performance % p.a.": st.column_config.NumberColumn(format="%+.2f %%",
+                                                            help="Erst ab einem Jahr Laufzeit."),
+        "Max. Drawdown %": st.column_config.NumberColumn(format="%.2f %%",
+                                                         help="Größter Rückgang innerhalb des Zeitraums."),
+        "Volatilität %": st.column_config.NumberColumn(format="%.2f %%"),
+        "Gewinn €": st.column_config.NumberColumn(
+            format="%+.2f", help="Wert am Ende minus Wert am Anfang, plus Verkäufe und Netto-"
+                                 "Dividenden, minus Käufe im Zeitraum."),
+    })
+    st.caption("Ein Zeitraum geht vom Schlusskurs am Vortag des Starts aus: Der Depotwert zu Beginn "
+               "zählt wie ein Kauf, der Wert am Ende wie ein Verkauf. Das erste und das laufende "
+               "Jahr sind nur anteilig.")
+
+
+def _entwicklung(alle, papiere, kurse):
     """Kennzahlen (IZF, Performance, Drawdown) und Charts zur Depotentwicklung.
 
     kurse: dict wertpapier_id -> Tageskurse in EUR (oder None).
+    Rückgabe: (start, ende, Name des Zeitraums, Werte je Wertpapier und Tag).
     """
     fehlen = [papiere[wp]["ticker"] for wp, k in kurse.items() if k is None]
-    verlauf = da.depot_verlauf(alle, kurse)
-    k = da.kennzahlen(verlauf)
+    mit_kurs = [b for b in alle if kurse.get(b["wertpapier_id"]) is not None]
+    verlauf_ganz, werte = da.depot_verlauf_und_werte(mit_kurs, kurse)
+    if verlauf_ganz.empty:
+        st.info("Für Kennzahlen und Verlauf fehlen Kurse von Yahoo Finance.")
+        return None, None, "Max", pd.DataFrame()
+    erster, letzter = verlauf_ganz.index[0], verlauf_ganz.index[-1]
 
+    start, ende, name = _zeitraum_waehlen(erster, letzter)
+    verlauf = da.ausschnitt(verlauf_ganz, start, ende)
+    k = da.kennzahlen(verlauf)
+    zins = da.izf_zeitraum(mit_kurs, verlauf_ganz["wert"], start, ende)
+    izf = zins * 100 if zins is not None else None
+    gewinn = da.gewinn_zeitraum(mit_kurs, verlauf_ganz["wert"], start, ende)
+
+    st.caption(f"Zeitraum {name}: {_zeitraum_text(start, ende, erster)}")
     c = st.columns(5)
     c[0].metric("Interner Zinsfuß p.a.", _pct_oder_na(izf), help=_IZF_HILFE)
     c[1].metric("Performance (TWR)", _pct_oder_na(k["performance"]),
                 delta=(_pct_oder_na(k["performance_pa"]) + " p.a.") if k["performance_pa"] is not None else None,
                 help=_TWR_HILFE + " Die p.a.-Angabe erscheint ab einem Jahr.")
-    dd_hilfe = "Größter Rückgang des Performance-Index vom bisherigen Höchststand."
+    dd_hilfe = "Größter Rückgang des Performance-Index vom bisherigen Höchststand im Zeitraum."
     if k["max_drawdown_bis"] is not None:
         dd_hilfe += (f" Hoch am {k['max_drawdown_von']:%d.%m.%Y}, Tief am "
                      f"{k['max_drawdown_bis']:%d.%m.%Y}.")
     c[2].metric("Max. Drawdown", _pct_oder_na(k["max_drawdown"]),
-                delta=(f"aktuell {_pct_oder_na(k['drawdown_aktuell'])}"
+                delta=(f"am Ende {_pct_oder_na(k['drawdown_aktuell'])}"
                        if k["drawdown_aktuell"] is not None else None),
                 delta_color="off", delta_arrow="off", help=dd_hilfe)
     c[3].metric("Volatilität p.a.", _pct_oder_na(k["volatilitaet"], vorzeichen=False),
                 help="Schwankung der täglichen Renditen, aufs Jahr hochgerechnet.")
-    c[4].metric("Gesamtgewinn", _eur(gewinn),
-                help="Depotwert plus Verkaufserlöse und Netto-Dividenden minus alle Käufe "
-                     "(inkl. Gebühren und Steuern).")
+    c[4].metric("Gewinn" if start is not None else "Gesamtgewinn", _eur(gewinn),
+                help="Wert am Ende minus Wert am Anfang, plus Verkaufserlöse und Netto-Dividenden, "
+                     "minus Käufe (inkl. Gebühren und Steuern) im Zeitraum.")
 
-    if verlauf.empty:
-        st.info("Für den Verlauf fehlen Kurse von Yahoo Finance.")
-        return
     if fehlen:
-        st.caption("Ohne Kursverlauf und daher nicht im Chart enthalten: " + ", ".join(sorted(fehlen)))
+        st.caption("Ohne Kursverlauf und daher nicht enthalten: " + ", ".join(sorted(fehlen)))
 
     t = st.tabs(["💰 Depotwert", "📈 Performance", "📉 Drawdown", "📅 Rendite pro Jahr"])
     with t[0]:
@@ -284,7 +348,6 @@ def _entwicklung(alle, papiere, kurse, izf, gewinn):
         fig.update_layout(height=420, margin=dict(l=20, r=20, t=30, b=20), yaxis_title="EUR",
                           hovermode="x unified",
                           legend=dict(orientation="h", y=1.1, x=1, xanchor="right"))
-        _rangeselector(fig)
         st.plotly_chart(fig, use_container_width=True)
         st.caption("Depotwert zum Schlusskurs des Tages. Der Abstand zur gestrichelten Linie ist "
                    "der Kursgewinn; Dividenden sind darin nicht enthalten.")
@@ -295,7 +358,6 @@ def _entwicklung(alle, papiere, kurse, izf, gewinn):
                                    hovertemplate="%{x|%d.%m.%Y}: %{y:+.2f} %<extra></extra>"))
         fig.update_layout(height=420, margin=dict(l=20, r=20, t=30, b=20), yaxis_title="%",
                           yaxis_ticksuffix=" %", showlegend=False)
-        _rangeselector(fig)
         st.plotly_chart(fig, use_container_width=True)
         c = st.columns(2)
         c[0].metric("Bester Tag", _pct_oder_na(k["bester_tag"]))
@@ -313,7 +375,6 @@ def _entwicklung(alle, papiere, kurse, izf, gewinn):
                 textposition="bottom center", hoverinfo="skip"))
         fig.update_layout(height=380, margin=dict(l=20, r=20, t=30, b=20), yaxis_title="%",
                           yaxis_ticksuffix=" %", showlegend=False)
-        _rangeselector(fig)
         st.plotly_chart(fig, use_container_width=True)
         phasen = da.drawdown_phasen(verlauf)
         if phasen:
@@ -331,7 +392,7 @@ def _entwicklung(alle, papiere, kurse, izf, gewinn):
         st.caption("Abstand des Performance-Index (TWR) zum bisherigen Höchststand. Zukäufe, z. B. "
                    "per Sparplan, verdecken so keinen Kursrückgang.")
     with t[3]:
-        jahre = da.rendite_pro_jahr(verlauf)
+        jahre = da.rendite_pro_jahr(verlauf_ganz)
         fig = go.Figure(go.Bar(
             x=[str(j) for j in jahre.index], y=jahre.values,
             marker_color=["#2ca02c" if v >= 0 else "#d62728" for v in jahre.values],
@@ -340,7 +401,11 @@ def _entwicklung(alle, papiere, kurse, izf, gewinn):
         fig.update_layout(height=360, margin=dict(l=20, r=20, t=30, b=20), yaxis_title="%",
                           yaxis_ticksuffix=" %", xaxis_type="category", showlegend=False)
         st.plotly_chart(fig, use_container_width=True)
-        st.caption("Performance (TWR) je Kalenderjahr; das erste und das laufende Jahr nur anteilig.")
+        st.caption("Performance (TWR) je Kalenderjahr, unabhängig vom gewählten Zeitraum; das "
+                   "erste und das laufende Jahr nur anteilig.")
+
+    _zeitraum_tabelle(verlauf_ganz, mit_kurs, erster, letzter)
+    return start, ende, name, werte
 
 
 def _ticker_aendern(conn, papiere, positionen, ohne_kurs):
@@ -413,7 +478,10 @@ def _ertrag_tabelle(summen, erste_spalte, beschriftung):
               for k, z in summen]
     if len(zeilen) > 1:
         zeilen.append({erste_spalte: "Summe", **{n: sum(z[n] for z in zeilen) for n in namen}})
-    st.dataframe(pd.DataFrame(zeilen), hide_index=True, width="stretch", column_config={
+    df = pd.DataFrame(zeilen)
+    zahlen = [s for s in df.columns if s not in ("Zeitraum", "Von", "Bis")]
+    df[zahlen] = df[zahlen].astype(float)   # None -> leer statt "None"
+    st.dataframe(df, hide_index=True, width="stretch", column_config={
         name: st.column_config.NumberColumn(format="%.2f", help=hilfe)
         for name, hilfe in _ERTRAG_SPALTEN.values()})
 

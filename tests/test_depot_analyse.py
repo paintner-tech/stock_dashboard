@@ -130,3 +130,85 @@ class TestHilfen(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestZeitraum(unittest.TestCase):
+    erster, letzter = pd.Timestamp("2020-03-10"), pd.Timestamp("2026-06-15")
+
+    def test_max_und_ytd(self):
+        self.assertEqual(da.zeitraum("Max", self.erster, self.letzter), (None, self.letzter))
+        self.assertEqual(da.zeitraum("YTD", self.erster, self.letzter),
+                         (pd.Timestamp("2026-01-01"), self.letzter))
+
+    def test_jahre_zurueck(self):
+        self.assertEqual(da.zeitraum("1J", self.erster, self.letzter),
+                         (pd.Timestamp("2025-06-16"), self.letzter))
+        self.assertEqual(da.zeitraum("5J", self.erster, self.letzter)[0], pd.Timestamp("2021-06-16"))
+        self.assertIsNone(da.zeitraum("10J", self.erster, self.letzter))
+
+    def test_kalenderjahr(self):
+        self.assertEqual(da.zeitraum("2023", self.erster, self.letzter),
+                         (pd.Timestamp("2023-01-01"), pd.Timestamp("2023-12-31")))
+        # erstes Jahr: seit Beginn, laufendes Jahr: bis heute
+        self.assertEqual(da.zeitraum(2020, self.erster, self.letzter),
+                         (None, pd.Timestamp("2020-12-31")))
+        self.assertEqual(da.zeitraum(2026, self.erster, self.letzter)[1], self.letzter)
+        self.assertIsNone(da.zeitraum(2019, self.erster, self.letzter))
+
+    def test_unbekannt(self):
+        with self.assertRaises(ValueError):
+            da.zeitraum("7W", self.erster, self.letzter)
+
+
+class TestZeitraumKennzahlen(unittest.TestCase):
+    """Ein Kauf zu 100, Kurs 100 -> 120 (Ende 2024) -> 90 (Mitte 2025) -> 108 (Ende 2025)."""
+
+    def setUp(self):
+        tage = pd.date_range("2024-01-01", "2025-12-31", freq="D")
+        kurs = pd.Series(100.0, index=tage)
+        kurs[tage >= "2024-12-31"] = 120.0
+        kurs[tage >= "2025-06-30"] = 90.0
+        kurs[tage >= "2025-12-31"] = 108.0
+        self.buchungen = [buchung(1, KAUF, "2024-01-01", 1000.0, stueck=10)]
+        self.verlauf, self.werte = da.depot_verlauf_und_werte(self.buchungen, {1: kurs},
+                                                              bis=date(2025, 12, 31))
+
+    def test_ausschnitt_beginnt_bei_100(self):
+        teil = da.ausschnitt(self.verlauf, pd.Timestamp("2025-01-01"), pd.Timestamp("2025-12-31"))
+        self.assertEqual(teil.index[0], pd.Timestamp("2025-01-01"))
+        k = da.kennzahlen(teil)
+        self.assertAlmostEqual(k["performance"], -10.0, places=6)
+        self.assertAlmostEqual(k["max_drawdown"], -25.0, places=6)
+        self.assertAlmostEqual(k["drawdown_aktuell"], -10.0, places=6)
+        # ein volles Kalenderjahr: p.a. = Gesamt
+        self.assertAlmostEqual(k["performance_pa"], -10.0, delta=0.01)
+        # kürzer als ein Jahr: keine Hochrechnung
+        kurz = da.ausschnitt(self.verlauf, pd.Timestamp("2025-03-01"), pd.Timestamp("2025-12-31"))
+        self.assertIsNone(da.kennzahlen(kurz)["performance_pa"])
+        # über alles: +8 %, Drawdown ebenfalls -25 %
+        k = da.kennzahlen(da.ausschnitt(self.verlauf))
+        self.assertAlmostEqual(k["performance"], 8.0, places=6)
+
+    def test_ausschnitt_drawdown_nur_im_zeitraum(self):
+        teil = da.ausschnitt(self.verlauf, pd.Timestamp("2025-07-01"), None)
+        k = da.kennzahlen(teil)
+        self.assertAlmostEqual(k["performance"], 20.0, places=6)
+        self.assertAlmostEqual(k["max_drawdown"], 0.0, places=6)
+
+    def test_izf_und_gewinn_im_jahr(self):
+        start, ende = pd.Timestamp("2025-01-01"), pd.Timestamp("2025-12-31")
+        fluesse = da.zahlungen_zeitraum(self.buchungen, self.werte[1], start, ende)
+        self.assertEqual(fluesse, [(date(2024, 12, 31), -1200.0), (date(2025, 12, 31), 1080.0)])
+        self.assertAlmostEqual(da.izf_zeitraum(self.buchungen, self.werte[1], start, ende), -0.10,
+                               places=3)
+        self.assertAlmostEqual(da.gewinn_zeitraum(self.buchungen, self.werte[1], start, ende), -120.0)
+        # Depot gesamt: Gewinn 80 €
+        self.assertAlmostEqual(da.gewinn_zeitraum(self.buchungen, self.verlauf["wert"]), 80.0)
+
+    def test_buchungen_im_zeitraum(self):
+        buchungen = self.buchungen + [buchung(1, VERKAUF, "2025-12-31", 540.0, stueck=5),
+                                      buchung(1, DIVIDENDE, "2023-06-01", 30.0)]
+        fluesse = da.zahlungen_zeitraum(buchungen, self.werte[1], pd.Timestamp("2025-01-01"),
+                                        pd.Timestamp("2025-12-31"))
+        self.assertIn((date(2025, 12, 31), 540.0), fluesse)
+        self.assertNotIn(date(2023, 6, 1), [d for d, _ in fluesse])
