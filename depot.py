@@ -793,7 +793,11 @@ def _tab_buchungen(conn):
         "Kurswert/Brutto €": b["betrag"], "Gebühren €": b["gebuehren"], "Steuern €": b["steuern"],
         "Quellensteuer €": b["quellensteuer"], "Gesamt €": _gesamt(b), "Notiz": b["notiz"] or "",
     } for b in liste])
-    st.dataframe(df, hide_index=True, width="stretch", column_config={
+    # Zeile anklicken wählt die Buchung zum Bearbeiten. Der Schlüssel hängt an Filter und
+    # Sortierung, damit eine alte Auswahl nicht auf eine andere Zeile rutscht.
+    tabelle_key = f"dp_buch_tabelle_{filter_wp}_{'-'.join(filter_art)}_{sortierung[:5]}"
+    auswahl = st.dataframe(df, hide_index=True, width="stretch", key=tabelle_key,
+                           on_select="rerun", selection_mode="single-row", column_config={
         "Datum": st.column_config.DateColumn(format="DD.MM.YYYY"),
         "Stück": st.column_config.NumberColumn(format="%.4f"),
         "Kurswert/Brutto €": st.column_config.NumberColumn(format="%.2f"),
@@ -803,12 +807,21 @@ def _tab_buchungen(conn):
         "Gesamt €": st.column_config.NumberColumn(
             format="%+.2f", help="Belastung (−) bzw. Gutschrift (+) laut Abrechnung"),
     })
+    st.caption("Zum Bearbeiten oder Löschen eine Zeile links anklicken oder die Buchung unten auswählen.")
 
     st.markdown("#### Buchung bearbeiten oder löschen")
     if not liste:
         return
     labels = {b["id"]: f"Nr. {b['id']} · {pd.to_datetime(b['datum']):%d.%m.%Y} · {b['art']} · "
                        f"{b['name']} · {_eur(b['betrag'])}" for b in liste}
+    # Neu angeklickte Zeile übernehmen (nur bei einer Änderung, damit die Auswahlliste frei bleibt)
+    zeilen = auswahl.selection.rows if auswahl else []
+    angeklickt = liste[zeilen[0]]["id"] if zeilen and zeilen[0] < len(liste) else None
+    if angeklickt is not None and angeklickt != st.session_state.get("dp_buch_angeklickt"):
+        st.session_state["dp_edit_wahl"] = angeklickt
+    st.session_state["dp_buch_angeklickt"] = angeklickt
+    if st.session_state.get("dp_edit_wahl") not in labels:
+        st.session_state.pop("dp_edit_wahl", None)  # z. B. durch Filter ausgeblendet
     bid = st.selectbox("Buchung", list(labels), format_func=labels.get, key="dp_edit_wahl")
     b = next(x for x in liste if x["id"] == bid)
     prefix = f"dp_edit_{bid}_{_nonce('edit')}"
@@ -819,26 +832,35 @@ def _tab_buchungen(conn):
                    + b["stueck"])
     werte = _buchungsfelder(b["art"], prefix, vorgabe=b, bestand=bestand)
 
-    c = st.columns([1, 1, 2])
-    if c[0].button("💾 Änderungen speichern", key=f"{prefix}_speichern"):
+    c = st.columns([1.3, 1, 3])
+    if c[0].button("💾 Änderungen speichern", type="primary", key=f"{prefix}_speichern"):
         try:
             db.buchung_aendern(conn, bid, **werte)
         except BuchungsFehler as exc:
             st.error(str(exc))
         else:
-            _merke_meldung("Buchung geändert.")
+            _merke_meldung(f"Buchung Nr. {bid} geändert.")
             _reset("edit")
             st.rerun()
-    sicher = c[2].checkbox("Ja, diese Buchung löschen", key=f"{prefix}_sicher")
-    if c[1].button("🗑️ Löschen", disabled=not sicher, key=f"{prefix}_loeschen"):
-        try:
-            db.buchung_loeschen(conn, bid)
-        except BuchungsFehler as exc:
-            st.error(str(exc))
-        else:
-            _merke_meldung("Buchung gelöscht.")
-            _reset("edit")
-            st.rerun()
+    if c[1].button("🗑️ Löschen", key=f"{prefix}_loeschen"):
+        st.session_state["dp_loeschen_bid"] = bid
+    if st.session_state.get("dp_loeschen_bid") == bid:
+        with st.container(border=True):
+            st.warning(f"Buchung **{labels[bid]}** wirklich löschen?")
+            cc = st.columns([1.3, 1, 3])
+            if cc[0].button("Ja, endgültig löschen", type="primary", key=f"{prefix}_loeschen_ja"):
+                st.session_state.pop("dp_loeschen_bid", None)
+                try:
+                    db.buchung_loeschen(conn, bid)
+                except BuchungsFehler as exc:
+                    st.error(f"Löschen nicht möglich: {exc}")
+                else:
+                    _merke_meldung(f"Buchung Nr. {bid} gelöscht.")
+                    _reset("edit")
+                    st.rerun()
+            if cc[1].button("Abbrechen", key=f"{prefix}_loeschen_nein"):
+                st.session_state.pop("dp_loeschen_bid", None)
+                st.rerun()
 
     ohne = [w for w in db.wertpapiere(conn)
             if not any(x["wertpapier_id"] == w["id"] for x in alle)]
