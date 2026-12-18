@@ -502,6 +502,21 @@ def _dividende_rechnen(prefix, quelle=None):
         ss[f"{prefix}_netto"], _ = db.dividende_aufteilen(steuern=ss.get(f"{prefix}_steuern", 0.0), **werte)
 
 
+def _handel_rechnen(prefix, quelle):
+    """Hält bei Kauf/Verkauf Stück, Kurs je Stück und Kurswert gesamt stimmig.
+
+    Stück oder Kurs geändert -> Kurswert = Stück × Kurs.
+    Kurswert geändert        -> Kurs = Kurswert / Stück.
+    """
+    ss = st.session_state
+    stueck, kurs, betrag = ss[f"{prefix}_stueck"], ss[f"{prefix}_kurs"], ss[f"{prefix}_betrag"]
+    if quelle == "betrag":
+        if stueck > 0:
+            ss[f"{prefix}_kurs"] = round(betrag / stueck, 4)
+    elif kurs > 0:
+        ss[f"{prefix}_betrag"] = round(stueck * kurs, 2)
+
+
 def _buchungsfelder(art, prefix, vorgabe=None, bestand=None):
     """Zeichnet die Eingabefelder und gibt die Werte als dict zurück.
 
@@ -511,7 +526,7 @@ def _buchungsfelder(art, prefix, vorgabe=None, bestand=None):
     """
     v = vorgabe or {}
     prefix = f"{prefix}_{art}"  # eigene Felder je Buchungsart, nichts wird übernommen
-    c = st.columns(3)
+    c = st.columns(3 if art == DIVIDENDE else 4)
     datum = c[0].date_input("Datum", value=date.fromisoformat(v["datum"]) if v else date.today(),
                             min_value=date(1990, 1, 1), max_value=date.today(),
                             format="DD.MM.YYYY", key=f"{prefix}_datum")
@@ -546,15 +561,26 @@ def _buchungsfelder(art, prefix, vorgabe=None, bestand=None):
             st.caption("Netto eintragen → Steuern = Brutto − Netto − Quellensteuer − Gebühren. "
                        "Steuern eintragen → Netto wird berechnet.")
     else:
+        rechnen = {"on_change": _handel_rechnen}
+        stueck_start = v.get("stueck") if vorgabe else (bestand if art == VERKAUF else None)
+        if f"{prefix}_kurs" not in st.session_state:
+            st.session_state[f"{prefix}_kurs"] = (round(v["betrag"] / v["stueck"], 4)
+                                                  if vorgabe and v.get("stueck") else 0.0)
         if art == VERKAUF and bestand is not None:
             # Höchstens so viele Stücke, wie im Bestand sind; neu vorbelegt mit dem ganzen Bestand
-            stueck = _zahl(c[1], "Stück", f"{prefix}_stueck", v.get("stueck") if vorgabe else bestand,
+            stueck = _zahl(c[1], "Stück", f"{prefix}_stueck", stueck_start,
                            max_value=float(bestand), step=1.0, format="%.6f",
+                           args=(prefix, "stueck"), **rechnen,
                            help=f"Verkaufbar: {bestand:g} Stück".replace(".", ","))
         else:
-            stueck = _zahl(c[1], "Stück", f"{prefix}_stueck", v.get("stueck"), step=1.0, format="%.6f")
-        betrag = _zahl(c[2], "Kurswert €", f"{prefix}_betrag", v.get("betrag"), step=10.0,
-                       format="%.2f", help="Stück × Kurs laut Abrechnung, ohne Gebühren und Steuern.")
+            stueck = _zahl(c[1], "Stück", f"{prefix}_stueck", stueck_start, step=1.0, format="%.6f",
+                           args=(prefix, "stueck"), **rechnen)
+        _zahl(c[2], "Kurs je Stück €", f"{prefix}_kurs", step=0.01, format="%.4f",
+              args=(prefix, "kurs"), **rechnen, help="Ausführungskurs laut Abrechnung.")
+        betrag = _zahl(c[3], "Kurswert gesamt €", f"{prefix}_betrag", v.get("betrag"), step=10.0,
+                       format="%.2f", args=(prefix, "betrag"), **rechnen,
+                       help="Stück × Kurs, ohne Gebühren und Steuern. Wird berechnet; weicht die "
+                            "Abrechnung um Cents ab, hier den Betrag der Abrechnung eintragen.")
         c = st.columns(3)
         gebuehren = _zahl(c[0], "Gebühren €", f"{prefix}_gebuehren", v.get("gebuehren"), step=1.0,
                           format="%.2f", help="Provision, Börsenplatzentgelt, Fremdspesen.")
@@ -564,11 +590,11 @@ def _buchungsfelder(art, prefix, vorgabe=None, bestand=None):
 
     # Zusammenfassung wie auf der Abrechnung
     if art == KAUF and betrag > 0:
-        kurs = f", Kurs {_eur(betrag / stueck)}" if stueck > 0 else ""
-        st.caption(f"Belastung: **{_eur(betrag + gebuehren + steuern)}**{kurs}")
+        st.caption(f"Belastung: **{_eur(betrag + gebuehren + steuern)}** "
+                   f"(Kurswert {_eur(betrag)} + Gebühren + Steuern)")
     elif art == VERKAUF and betrag > 0:
-        kurs = f", Kurs {_eur(betrag / stueck)}" if stueck > 0 else ""
-        st.caption(f"Gutschrift: **{_eur(betrag - gebuehren - steuern)}**{kurs}")
+        st.caption(f"Gutschrift: **{_eur(betrag - gebuehren - steuern)}** "
+                   f"(Kurswert {_eur(betrag)} − Gebühren − Steuern)")
 
     return {"datum": datum, "stueck": stueck if stueck > 0 else None, "betrag": betrag,
             "gebuehren": gebuehren, "steuern": steuern, "quellensteuer": quellensteuer,
@@ -699,11 +725,14 @@ def _tab_erfassen(conn):
             wp_id = auswahl
             if neu is not None:
                 wp_id = db.wertpapier_anlegen(conn, neu[0], neu[1], neu[2], isin=neu[3], wkn=neu[4])
-            db.buchung_anlegen(conn, wp_id, art, **werte)
+            bid = db.buchung_anlegen(conn, wp_id, art, **werte)
         except BuchungsFehler as exc:
             st.error(str(exc))
             return
-        _merke_meldung(f"{art} gespeichert.")
+        name = neu[1] if neu is not None else next(w["name"] for w in papiere if w["id"] == wp_id)
+        stueck = f" · {werte['stueck']:g} Stück".replace(".", ",") if werte["stueck"] else ""
+        _merke_meldung(f"{art} gespeichert: Nr. {bid} · {werte['datum']:%d.%m.%Y} · {name}{stueck} · "
+                       f"{_eur(werte['betrag'])}. Zu finden im Tab „📒 Buchungen“.")
         _reset("erfassen")
         st.rerun()
 
@@ -734,9 +763,16 @@ def _tab_buchungen(conn):
                                key="dp_filter_wp")
     filter_art = c[1].multiselect("Buchungsart", [KAUF, VERKAUF, DIVIDENDE],
                                   default=[KAUF, VERKAUF, DIVIDENDE], key="dp_filter_art")
+    sortierung = st.radio("Sortierung", ["Buchungsdatum (neueste zuerst)", "Zuletzt erfasst zuerst"],
+                          horizontal=True, key="dp_sortierung", label_visibility="collapsed")
     liste = [b for b in alle if (filter_wp is None or b["wertpapier_id"] == filter_wp)
              and b["art"] in filter_art]
-    liste = list(reversed(liste))  # neueste zuerst
+    if sortierung.startswith("Zuletzt"):
+        liste.sort(key=lambda b: b["id"], reverse=True)
+    else:
+        liste = list(reversed(liste))  # neueste zuerst
+    if len(liste) < len(alle):
+        st.caption(f"{len(liste)} von {len(alle)} Buchungen, ein Filter ist aktiv.")
 
     df = pd.DataFrame([{
         "Nr.": b["id"], "Datum": pd.to_datetime(b["datum"]), "Art": b["art"],
