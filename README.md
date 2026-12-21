@@ -77,7 +77,9 @@ Verkaufte Wertpapiere bleiben mit ihren Dividenden und Gewinnen erhalten. Unters
 
 ### Einstellungen
 
-Die Ansicht **⚙️ Einstellungen** sammelt Einstellungen, die in der Tabelle `einstellungen` von `config/depot.db` gespeichert werden (nur Werte, die vom Standard abweichen). Zurzeit: wie lange Kurse im Depot gelten, bevor sie neu geholt werden. Dort lässt sich auch der Kurs-Speicher neu laden oder leeren. Eine neue Einstellung braucht nur einen Eintrag in `EINSTELLUNGEN` in `einstellungen.py`; das Eingabefeld entsteht dann automatisch.
+Die Ansicht **⚙️ Einstellungen** hat zwei Tabs. **⚙️ Allgemein** sammelt Einstellungen, die in der Tabelle `einstellungen` von `config/depot.db` gespeichert werden (nur Werte, die vom Standard abweichen). Zurzeit: wie lange Kurse im Depot gelten, bevor sie neu geholt werden. Dort lässt sich auch der Kurs-Speicher neu laden oder leeren. Eine neue Einstellung braucht nur einen Eintrag in `EINSTELLUNGEN` in `einstellungen.py`; das Eingabefeld entsteht dann automatisch.
+
+Der Tab **🗄️ Datenbank** ist ein Datenbank-Explorer für `config/depot.db`, **nur lesend**: Übersicht mit Dateigröße, Schema-Version und Zeilen je Tabelle; jede Tabelle durchsuchen, sortieren und seitenweise ansehen, dazu ihr Aufbau (Spalten, Schlüssel, Indizes, CREATE-Anweisung); eigene SQL-Abfragen mit fertigen Beispielen (höchstens 10.000 Zeilen, Abbruch nach 10 Sekunden). Ändern lässt sich dort nichts: Die Datei wird schreibgeschützt geöffnet, und nur SELECT, WITH und lesende PRAGMAs sind erlaubt. Buchungen also weiter in „Mein Depot“ bearbeiten.
 
 #### Buchungen aus Portfolio Performance übernehmen
 
@@ -177,6 +179,7 @@ python3 -m unittest discover -s tests
 | `depot_analyse.py` | Interner Zinsfuß, Performance (TWR) und Drawdown fürs Depot |
 | `kurs_cache.py` | Gespeicherte Tageskurse fürs Depot, paralleler Abruf von Yahoo |
 | `einstellungen.py`, `einstellungen_ansicht.py` | Einstellungen (Datenbank) und ihre Ansicht |
+| `db_explorer.py`, `db_explorer_ansicht.py` | Datenbank-Explorer (nur lesend) und seine Ansicht |
 | `pp_import.py` | Übernahme der Buchungen aus Portfolio Performance |
 | `abrechnung_import.py` | Liest PDF-Abrechnungen der Bank (bisher ING-Dividenden) |
 | `comparison.py` | Vergleich & Rangliste (Watchlist und Portfolio) |

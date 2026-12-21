@@ -1,4 +1,4 @@
-"""Ansicht "⚙️ Einstellungen".
+"""Ansicht "⚙️ Einstellungen" (Tabs „Allgemein“ und „Datenbank“).
 
 Die Eingabefelder entstehen aus einstellungen.EINSTELLUNGEN, gruppiert nach
 "bereich". Gespeichert wird in der Tabelle `einstellungen` von config/depot.db.
@@ -48,6 +48,18 @@ def _kurs_speicher(conn):
 
 def show_einstellungen():
     st.title("⚙️ Einstellungen")
+    # Wie in „Mein Depot“: gewählter Tab bleibt erhalten, nur der offene Tab wird ausgeführt
+    tabs = st.tabs(["⚙️ Allgemein", "🗄️ Datenbank"], key="einst_tabs", on_change="rerun")
+    if tabs[0].open:
+        with tabs[0]:
+            _allgemein()
+    if tabs[1].open:
+        with tabs[1]:
+            from db_explorer_ansicht import show_db_explorer
+            show_db_explorer()
+
+
+def _allgemein():
     try:
         conn = db.connect()
     except Exception as exc:
