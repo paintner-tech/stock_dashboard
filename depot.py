@@ -480,8 +480,7 @@ def _ertrag_tabelle(summen, erste_spalte, beschriftung):
     if len(zeilen) > 1:
         zeilen.append({erste_spalte: "Summe", **{n: sum(z[n] for z in zeilen) for n in namen}})
     df = pd.DataFrame(zeilen)
-    zahlen = [s for s in df.columns if s not in ("Zeitraum", "Von", "Bis")]
-    df[zahlen] = df[zahlen].astype(float)   # None -> leer statt "None"
+    df[namen] = df[namen].astype(float)   # nur die Beträge; die erste Spalte bleibt Text ("Summe")
     st.dataframe(df, hide_index=True, width="stretch", column_config={
         name: st.column_config.NumberColumn(format="%.2f", help=hilfe)
         for name, hilfe in _ERTRAG_SPALTEN.values()})

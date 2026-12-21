@@ -63,8 +63,13 @@ _ZAHL = r"-?\d{1,3}(?:\.\d{3})*(?:,\d+)?"
 
 def pdf_text(daten):
     """Text aller Seiten einer PDF (bytes oder Datei-Objekt)."""
-    from pypdf import PdfReader
-    from pypdf.errors import PdfReadError
+    try:
+        from pypdf import PdfReader
+        from pypdf.errors import PdfReadError
+    except ImportError as exc:
+        raise AbrechnungsFehler("Zum Lesen von PDFs fehlt das Paket „pypdf“. Bitte im Projektordner "
+                                "„pip install -r requirements.txt“ ausführen und Streamlit neu "
+                                "starten.") from exc
 
     if isinstance(daten, (bytes, bytearray)):
         daten = io.BytesIO(daten)
