@@ -11,6 +11,7 @@ import plotly.graph_objects as go
 import streamlit as st
 import yfinance as yf
 
+import abrechnung_import as ai
 import depot_analyse as da
 import depot_db as db
 import einstellungen as einst
@@ -611,9 +612,12 @@ def _buchungsfelder(art, prefix, vorgabe=None, bestand=None, neu_belegen=False):
         # Alte Werte dieser Felder verwerfen, damit alles aus der Vorgabe neu gefüllt wird
         for k in [k for k in st.session_state if str(k).startswith(prefix + "_")]:
             del st.session_state[k]
+    # Startwerte über den Session State, nicht über value=: so übernehmen auch schon
+    # angezeigte Felder eine neue Vorgabe (z. B. aus einer PDF-Abrechnung)
+    st.session_state.setdefault(f"{prefix}_datum", date.fromisoformat(v["datum"]) if v else date.today())
+    st.session_state.setdefault(f"{prefix}_notiz", v.get("notiz") or "")
     c = st.columns(3 if art == DIVIDENDE else 4)
-    datum = c[0].date_input("Datum", value=date.fromisoformat(v["datum"]) if v else date.today(),
-                            min_value=date(1990, 1, 1), max_value=date.today(),
+    datum = c[0].date_input("Datum", min_value=date(1990, 1, 1), max_value=date.today(),
                             format="DD.MM.YYYY", key=f"{prefix}_datum")
     quellensteuer = 0.0
     if art == DIVIDENDE:
@@ -671,7 +675,7 @@ def _buchungsfelder(art, prefix, vorgabe=None, bestand=None, neu_belegen=False):
                           format="%.2f", help="Provision, Börsenplatzentgelt, Fremdspesen.")
         steuern = _zahl(c[1], "Steuern €", f"{prefix}_steuern", v.get("steuern"), step=1.0,
                         format="%.2f", help="Abgeltungsteuer, Solidaritätszuschlag und ggf. Kirchensteuer.")
-    notiz = st.text_input("Notiz (optional)", value=v.get("notiz") or "", key=f"{prefix}_notiz")
+    notiz = st.text_input("Notiz (optional)", key=f"{prefix}_notiz")
 
     # Zusammenfassung wie auf der Abrechnung
     if art == KAUF and betrag > 0:
@@ -766,6 +770,68 @@ def _wertpapier_label(w):
     return " · ".join(teile)
 
 
+def _wertpapier_zur_abrechnung(papiere, abrechnung):
+    """Sucht das Wertpapier der Abrechnung im Depot (über ISIN, sonst WKN)."""
+    for feld in ("isin", "wkn"):
+        wert = getattr(abrechnung, feld)
+        if wert:
+            treffer = [w["id"] for w in papiere if (w.get(feld) or "").upper() == wert.upper()]
+            if treffer:
+                return treffer[0]
+    return None
+
+
+def _abrechnung_hochladen(conn, art, prefix, papiere):
+    """Upload-Feld für die PDF-Abrechnung (Reinziehen oder Datei wählen).
+
+    Bei einer neuen Datei wird sie gelesen, das Wertpapier über die ISIN im Depot
+    gesucht und in der Auswahl darunter vorbelegt. Rückgabe: (wertpapier_id, Abrechnung)
+    oder None. Muss vor der Wertpapier-Auswahl gezeichnet werden.
+    """
+    datei = st.file_uploader(f"📄 {art}-Abrechnung als PDF hierher ziehen oder auswählen (optional)",
+                             type=["pdf"], key=f"{prefix}_pdf",
+                             help="Die Felder werden aus der Abrechnung vorausgefüllt. Bitte vor dem "
+                                  "Speichern prüfen. Bisher: ING. Die PDF wird nur gelesen, nicht gespeichert.")
+    ss = st.session_state
+    stand_key = f"{prefix}_pdf_stand"
+    if datei is None:
+        ss.pop(stand_key, None)
+        return None
+    kennung = (datei.file_id, art)
+    if ss.get(stand_key, (None,))[0] != kennung:
+        try:
+            abrechnung, fehler = ai.pdf_lesen(datei.getvalue(), art=art), None
+        except ai.AbrechnungsFehler as exc:
+            abrechnung, fehler = None, str(exc)
+        wp_id = _wertpapier_zur_abrechnung(papiere, abrechnung) if abrechnung else None
+        if wp_id is not None:
+            ss[f"{prefix}_wp"] = wp_id  # Auswahl darunter vorbelegen
+            ss[f"{prefix}_wp{wp_id}_pdf_neu"] = True  # Felder einmal aus der Abrechnung füllen
+        ss[stand_key] = (kennung, abrechnung, fehler, wp_id)
+    _, abrechnung, fehler, wp_id = ss[stand_key]
+    if fehler:
+        st.error(f"Die Abrechnung konnte nicht gelesen werden: {fehler}")
+        return None
+    kopf = (f"{abrechnung.bank}-Abrechnung gelesen: {abrechnung.name or abrechnung.isin} · "
+            f"Zahltag {abrechnung.datum:%d.%m.%Y}")
+    if abrechnung.netto is not None:
+        kopf += f" · Gutschrift {_eur(abrechnung.netto)}"
+    if wp_id is None:
+        st.warning(f"{kopf}. Das Wertpapier (ISIN {abrechnung.isin}, WKN {abrechnung.wkn}) ist noch "
+                   "nicht im Depot. Bitte zuerst den Kauf erfassen, oder unten das Wertpapier wählen, "
+                   "falls es unter einer anderen ISIN angelegt ist.")
+    else:
+        st.success(f"{kopf}. Die Felder unten sind vorausgefüllt, bitte prüfen und speichern.")
+    for hinweis in abrechnung.hinweise:
+        st.caption(f"ℹ️ {hinweis}")
+    doppelt = [b for b in db.buchungen(conn, wp_id) if b["art"] == art
+               and b["datum"] == abrechnung.datum.isoformat()] if wp_id is not None else []
+    if doppelt:
+        st.warning(f"Für dieses Wertpapier gibt es am {abrechnung.datum:%d.%m.%Y} schon eine "
+                   f"{art} (Nr. {', '.join(str(b['id']) for b in doppelt)}). Bitte nicht doppelt buchen.")
+    return wp_id, abrechnung
+
+
 def _tab_erfassen(conn):
     n = _nonce("erfassen")
     prefix = f"dp_neu_{n}"
@@ -773,6 +839,9 @@ def _tab_erfassen(conn):
     positionen = db.positionen_berechnen(db.buchungen(conn))
 
     art = st.radio("Buchungsart", [KAUF, VERKAUF, DIVIDENDE], horizontal=True, key="dp_art")
+    importiert = None
+    if art == DIVIDENDE and papiere:
+        importiert = _abrechnung_hochladen(conn, art, prefix, papiere)
 
     wahl_neu = "🔎 Neues Wertpapier suchen"
     if art == KAUF:
@@ -804,7 +873,12 @@ def _tab_erfassen(conn):
 
     if neu is None:
         prefix = f"{prefix}_wp{auswahl}"  # andere Aktie gewählt: Felder neu vorbelegen
-    werte = _buchungsfelder(art, prefix, bestand=None if neu else positionen.get(auswahl, {}).get("stueck"))
+    vorgabe, neu_belegen = None, False
+    if importiert and importiert[0] == auswahl and neu is None:
+        vorgabe = importiert[1].buchungswerte()
+        neu_belegen = st.session_state.pop(f"{prefix}_pdf_neu", False)
+    werte = _buchungsfelder(art, prefix, vorgabe=vorgabe, neu_belegen=neu_belegen,
+                            bestand=None if neu else positionen.get(auswahl, {}).get("stueck"))
     if st.button(f"💾 {art} speichern", type="primary", key=f"{prefix}_speichern"):
         try:
             wp_id = auswahl
