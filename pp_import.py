@@ -342,6 +342,23 @@ def zuordnung_merken(isin, alter_ticker, neuer_ticker, pfad=ZUORDNUNG_DATEI):
                     encoding="utf-8")
 
 
+def zuordnung_uebertragen(alte_isin, neue_isin, pfad=ZUORDNUNG_DATEI):
+    """Übernimmt nach einem ISIN-Wechsel eine vorhandene Ticker-Zuordnung für die neue ISIN.
+
+    Der alte Eintrag bleibt, weil in PP noch die alte ISIN stehen kann.
+    """
+    pfad = Path(pfad)
+    if not alte_isin or not pfad.exists():
+        return
+    daten = json.loads(pfad.read_text(encoding="utf-8"))
+    ticker = {k.upper(): v for k, v in daten.items()}.get(alte_isin.upper())
+    if not ticker or neue_isin.upper() in daten:
+        return
+    daten[neue_isin.upper()] = ticker
+    pfad.write_text(json.dumps(daten, indent=2, ensure_ascii=False, sort_keys=True) + "\n",
+                    encoding="utf-8")
+
+
 def ticker_pruefen(wertpapiere, suche=None):
     """Schlägt die Ticker bei Yahoo nach und korrigiert sie über die ISIN.
 
@@ -381,6 +398,7 @@ def schreiben(conn, daten):
     """
     alte_papiere = {w["id"]: w for w in db.wertpapiere(conn)}
     alte_typen = {w["ticker"]: w["typ"] for w in alte_papiere.values()}
+    kennungen = {i: db.fruehere_kennungen(conn, i) for i in alte_papiere}
     plaene = [(p["id"], p["wertpapier_id"]) for p in db.sparplaene(conn)]
     conn.execute("BEGIN")
     try:
@@ -421,6 +439,9 @@ def schreiben(conn, daten):
             "steuern, quellensteuer, notiz, erfasst) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [(b["wertpapier_id"], b["art"], b["datum"], b["stueck"], b["betrag"], b["gebuehren"],
               b["steuern"], b["quellensteuer"], b["notiz"], jetzt) for b in neue])
+        for alt_id, fruehere in kennungen.items():
+            if fruehere:
+                _kennungen_uebernehmen(conn, alte_papiere[alt_id], fruehere)
         for plan_id, alt_id in plaene:
             _sparplan_zuordnen(conn, plan_id, alte_papiere[alt_id], jetzt)
         conn.execute("COMMIT")
@@ -428,6 +449,27 @@ def schreiben(conn, daten):
         conn.execute("ROLLBACK")
         raise
     return len(neue)
+
+
+def _kennungen_uebernehmen(conn, alt, fruehere):
+    """Behält einen im Dashboard bestätigten ISIN-Wechsel nach dem Import bei.
+
+    In PP kann noch die alte ISIN stehen; dann gilt weiter die neue aus dem Dashboard.
+    """
+    alte_isins = {k["isin"] for k in fruehere if k["isin"]}
+    row = conn.execute("SELECT id, isin FROM wertpapiere WHERE ticker = ?", (alt["ticker"],)).fetchone()
+    for isin in [alt["isin"], *alte_isins]:
+        row = row or conn.execute("SELECT id, isin FROM wertpapiere WHERE isin = ?", (isin,)).fetchone()
+    if row is None:
+        return
+    vergeben = conn.execute("SELECT 1 FROM wertpapiere WHERE isin = ? AND id <> ?",
+                            (alt["isin"], row["id"])).fetchone()
+    if (not row["isin"] or row["isin"] in alte_isins) and not vergeben:
+        conn.execute("UPDATE wertpapiere SET isin = ?, wkn = ? WHERE id = ?",
+                     (alt["isin"], alt["wkn"], row["id"]))
+    conn.executemany("INSERT INTO fruehere_kennungen (wertpapier_id, isin, wkn, geaendert) "
+                     "VALUES (?, ?, ?, ?)",
+                     [(row["id"], k["isin"], k["wkn"], k["geaendert"]) for k in fruehere])
 
 
 def _sparplan_zuordnen(conn, plan_id, alt, jetzt):

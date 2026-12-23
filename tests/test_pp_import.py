@@ -301,6 +301,27 @@ class PPImportTestCase(unittest.TestCase):
         self.assertEqual(len(db.buchungen(conn)), 7)
         conn.close()
 
+    def test_schreiben_behaelt_isin_wechsel(self):
+        conn = db.connect(self.db_pfad)
+        pp.schreiben(conn, self.daten())
+        air = db.wertpapier_finden(conn, "NL0000235190")
+        db.kennung_aendern(conn, air, "GB00BVZK7T90", "A41NM1")
+        for _ in range(2):  # in PP steht noch die alte ISIN
+            pp.schreiben(conn, self.daten())
+            w = {w["ticker"]: w for w in db.wertpapiere(conn)}["AIR.DE"]
+            self.assertEqual((w["isin"], w["wkn"]), ("GB00BVZK7T90", "A41NM1"))
+            self.assertEqual(db.wertpapier_finden(conn, "NL0000235190"), w["id"])
+            self.assertEqual(len(db.fruehere_kennungen(conn, w["id"])), 1)
+        conn.close()
+
+    def test_zuordnung_uebertragen(self):
+        pfad = Path(self.db_pfad).with_name("zuordnung.json")
+        pp.zuordnung_uebertragen("ALT", "NEU", pfad)
+        self.assertFalse(pfad.exists())
+        pp.zuordnung_merken("ALT", "X", "X.DE", pfad)
+        pp.zuordnung_uebertragen("ALT", "NEU", pfad)
+        self.assertEqual(json.loads(pfad.read_text(encoding="utf-8")), {"ALT": "X.DE", "NEU": "X.DE"})
+
     def test_schreiben_behaelt_sparplaene(self):
         conn = db.connect(self.db_pfad)
         vwrl = db.wertpapier_anlegen(conn, "VWRL.AS", "Vanguard")

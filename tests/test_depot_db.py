@@ -75,6 +75,86 @@ class TestSchema(DepotTestCase):
             db.migrate(self.conn)
 
 
+class TestSplit(DepotTestCase):
+    def setUp(self):
+        super().setUp()
+        self.ul = db.wertpapier_anlegen(self.conn, "UNV0.DE", "Unilever")
+        db.buchung_anlegen(self.conn, self.ul, db.KAUF, "2024-01-05", 1200, stueck=30)
+        db.buchung_anlegen(self.conn, self.ul, db.KAUF, "2024-02-05", 725, stueck=14.5)
+
+    def split(self, datum="2025-12-09", alt=9, neu=8):
+        return db.buchung_anlegen(self.conn, self.ul, db.SPLIT, datum, split_alt=alt, split_neu=neu)
+
+    def position(self):
+        return db.positionen_berechnen(db.buchungen(self.conn, self.ul))[self.ul]
+
+    def test_stueck_wie_bank_einstand_bleibt(self):
+        self.split()
+        p = self.position()
+        self.assertAlmostEqual(p["stueck"], 39.55556, places=9)
+        self.assertAlmostEqual(p["einstand"], 1925)
+        # Der von der Bank ausgewiesene Bestand lässt sich ganz verkaufen
+        db.buchung_anlegen(self.conn, self.ul, db.VERKAUF, "2025-12-10", 2000, stueck=39.55556)
+        p = self.position()
+        self.assertEqual(p["stueck"], 0)
+        self.assertAlmostEqual(p["realisiert"], 75)
+
+    def test_verkauf_danach_begrenzt_und_kauf_am_selben_tag(self):
+        db.buchung_anlegen(self.conn, self.ul, db.KAUF, "2025-12-09", 50, stueck=1)
+        self.split()
+        self.assertAlmostEqual(self.position()["stueck"], 40.55556, places=9)
+        with self.assertRaises(db.BuchungsFehler):
+            db.buchung_anlegen(self.conn, self.ul, db.VERKAUF, "2025-12-10", 2000, stueck=44)
+
+    def test_ungueltig(self):
+        for kw in ({"alt": 0}, {"neu": 0}, {"neu": 9}, {"datum": "2024-01-05"}):
+            with self.assertRaises(db.BuchungsFehler):
+                self.split(**kw)
+        self.split()
+        with self.assertRaises(db.BuchungsFehler):
+            self.split()
+
+    def test_aendern_und_loeschen(self):
+        bid = self.split(neu=4)
+        db.buchung_aendern(self.conn, bid, split_neu=8.0)
+        self.assertAlmostEqual(self.position()["stueck"], 39.55556, places=9)
+        db.buchung_loeschen(self.conn, bid)
+        self.assertAlmostEqual(self.position()["stueck"], 44.5)
+        self.split(alt=1, neu=10)
+        db.buchung_anlegen(self.conn, self.ul, db.VERKAUF, "2026-01-05", 2000, stueck=400)
+        with self.assertRaises(db.BuchungsFehler):  # der Verkauf braucht den Split
+            db.buchung_loeschen(self.conn, next(b["id"] for b in db.buchungen(self.conn, self.ul)
+                                                if b["art"] == db.SPLIT))
+
+    def test_faktor_nach(self):
+        self.split()
+        alle = db.buchungen(self.conn)
+        self.assertAlmostEqual(db.split_faktor_nach(alle, self.ul, "2025-12-08"), 8 / 9)
+        self.assertEqual(db.split_faktor_nach(alle, self.ul, "2025-12-09"), 1)
+
+    def test_migration_behaelt_verweise_der_sparplaene(self):
+        alt = Path(self.tmp.name) / "v5.db"
+        conn = sqlite3.connect(alt)
+        conn.executescript("".join(m + ";" for m in db.MIGRATIONEN[:5]) + "PRAGMA user_version = 5;")
+        conn.executescript("""
+            INSERT INTO wertpapiere (id, ticker, name, angelegt) VALUES (1, 'X', 'X', 'heute');
+            INSERT INTO buchungen (id, wertpapier_id, art, datum, stueck, betrag, erfasst)
+                VALUES (7, 1, 'Kauf', '2024-01-05', 2, 100, 'heute');
+            INSERT INTO sparplaene (id, wertpapier_id, betrag, tag, start, angelegt)
+                VALUES (1, 1, 100, 5, '2024-01-01', 'heute');
+            INSERT INTO sparplan_ausfuehrungen (sparplan_id, soll_datum, status, buchung_id, erfasst)
+                VALUES (1, '2024-01-05', 'gebucht', 7, 'heute');""")
+        conn.close()
+        conn = db.connect(alt)
+        self.assertEqual([(b["id"], b["stueck"]) for b in db.buchungen(conn)], [(7, 2.0)])
+        self.assertEqual(conn.execute("SELECT buchung_id FROM sparplan_ausfuehrungen").fetchone()[0], 7)
+        self.assertEqual(conn.execute("PRAGMA foreign_keys").fetchone()[0], 1)
+        self.assertEqual(conn.execute("PRAGMA foreign_key_check").fetchall(), [])
+        db.buchung_loeschen(conn, 7)  # Verweis zeigt auf die neue Tabelle
+        self.assertIsNone(conn.execute("SELECT buchung_id FROM sparplan_ausfuehrungen").fetchone()[0])
+        conn.close()
+
+
 class TestWertpapiere(DepotTestCase):
     def test_isin_und_wkn_speichern(self):
         wp = db.wertpapier_anlegen(self.conn, "2gb.de", "2G Energy", "ETF",
@@ -90,6 +170,24 @@ class TestWertpapiere(DepotTestCase):
                                                wkn=""), wp)
         w = next(w for w in db.wertpapiere(self.conn) if w["id"] == wp)
         self.assertEqual((w["isin"], w["wkn"]), ("DE0007164600", "716460"))
+
+    def test_kennung_aendern_findet_neue_und_alte(self):
+        wp = db.wertpapier_anlegen(self.conn, "UNV0.DE", "Unilever", isin="GB00B10RZP78", wkn="A0JNE2")
+        self.assertIsNone(db.wertpapier_finden(self.conn, "GB00BVZK7T90", "A41NM1"))
+        db.kennung_aendern(self.conn, wp, "gb00bvzk7t90", "a41nm1")
+        for isin, wkn in (("GB00BVZK7T90", None), (None, "A41NM1"),
+                          ("GB00B10RZP78", None), (None, "A0JNE2")):
+            self.assertEqual(db.wertpapier_finden(self.conn, isin, wkn), wp)
+        db.kennung_aendern(self.conn, wp, "GB00BVZK7T90", "A41NM1")  # nichts zu tun
+        self.assertEqual(len(db.fruehere_kennungen(self.conn, wp)), 1)
+
+    def test_kennung_aendern_nicht_doppelt_vergeben(self):
+        a = db.wertpapier_anlegen(self.conn, "A.DE", "A", isin="DE0007164600")
+        b = db.wertpapier_anlegen(self.conn, "B.DE", "B", isin="GB00B10RZP78")
+        with self.assertRaises(db.BuchungsFehler):
+            db.kennung_aendern(self.conn, b, "DE0007164600")
+        self.assertEqual(db.wertpapier_finden(self.conn, "DE0007164600"), a)
+        self.assertEqual(db.fruehere_kennungen(self.conn, b), [])
 
     def test_ticker_und_name_normalisiert(self):
         wp = db.wertpapiere(self.conn)[0]
