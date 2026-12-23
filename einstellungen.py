@@ -27,6 +27,14 @@ EINSTELLUNGEN = {
                  "neue Kurse von Yahoo Finance. Mit „🔄 Kurse neu laden“ im Bestand geht es "
                  "jederzeit sofort.",
     },
+    "sparplan_automatisch": {
+        "bereich": "Sparpläne (Mein Depot)",
+        "titel": "Fällige Sparpläne automatisch buchen",
+        "typ": bool, "standard": True,
+        "hilfe": "Beim Öffnen des Dashboards werden fällige Ausführungen zum Kurs um 15:00 Uhr "
+                 "gebucht. Gibt es im selben Monat schon einen Kauf, wird nicht automatisch "
+                 "gebucht. Aus: Jede Ausführung wird von Hand bestätigt.",
+    },
 }
 
 
