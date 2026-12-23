@@ -17,6 +17,7 @@ import depot_db as db
 import einstellungen as einst
 import kurs_cache as kc
 import pp_import
+import sparplan_auto as auto
 from depot_db import DIVIDENDE, KAUF, VERKAUF, BuchungsFehler
 from ticker_search import ist_wkn, kennungen_aus_suchbegriff, wkn_zu_isin
 
@@ -562,6 +563,10 @@ def _zahl(col, label, key, start=0.0, **kw):
     """
     if key not in st.session_state:
         st.session_state[key] = float(start or 0)
+    else:
+        # Wert jedes Mal mitschicken: Wurde der erste Durchlauf abgebrochen, kennt der
+        # Browser den Startwert nicht und würde 0 anzeigen.
+        st.session_state[key] = st.session_state[key]
     kw.setdefault("min_value", 0.0)
     return col.number_input(label, key=key, **kw)
 
@@ -1058,6 +1063,10 @@ def _faellige_bestaetigen(conn, faellig):
     st.caption("Diese Ausführungen sind fällig. Datum, Sparrate, Kurs und Stück sind mit dem "
                "Schlusskurs von Yahoo vorbelegt; bitte mit der Abrechnung abgleichen und dann buchen. "
                "Schon anders erfasste Ausführungen (z. B. per Import) einfach überspringen.")
+    if einst.lesen(conn, "sparplan_automatisch"):
+        st.caption("🤖 Was du nicht selbst buchst, wird beim nächsten Öffnen des Dashboards nach dem "
+                   "Termin (ab 15:00 Uhr) automatisch zum Kurs um 15:00 Uhr gebucht. Gibt es im selben "
+                   "Monat schon einen Kauf, bleibt die Ausführung hier stehen.")
     zeilen = []
     for f in faellig:
         key = f"dp_sp_{f['sparplan_id']}_{f['soll_datum']}_{n}"
@@ -1073,6 +1082,7 @@ def _faellige_bestaetigen(conn, faellig):
             st.markdown(f"**{f['name']}** ({f['ticker']}) · Termin {_datum_de(f['soll_datum'])} · "
                         f"Sparrate {_eur(f['betrag'])}")
             c = st.columns([2, 2, 2, 2, 2, 1.4, 1.4], vertical_alignment="bottom")
+            st.session_state[f"{key}_datum"] = st.session_state[f"{key}_datum"]  # wie in _zahl()
             c[0].date_input("Datum", min_value=date(1990, 1, 1), max_value=date.today(),
                             format="DD.MM.YYYY", key=f"{key}_datum")
             rechnen = {"on_change": _sparplan_rechnen}
@@ -1086,6 +1096,9 @@ def _faellige_bestaetigen(conn, faellig):
             buchen = c[5].button("✅ Buchen", key=f"{key}_buchen", width="stretch")
             skip = c[6].button("⏭️ Überspringen", key=f"{key}_skip", width="stretch")
             st.caption(st.session_state[f"{key}_kurs_info"])
+            if auto.schon_gekauft(conn, f):
+                st.caption("ℹ️ In diesem Monat gibt es schon einen Kauf dieses Wertpapiers, deshalb wird "
+                           "nicht automatisch gebucht. Bitte buchen oder überspringen.")
         zeilen.append((f, key))
         if buchen and _ausfuehrung_buchen(conn, f, key):
             _merke_meldung(f"Sparplan-Ausführung {f['name']} vom {_datum_de(f['soll_datum'])} gebucht.")
@@ -1164,7 +1177,8 @@ def _sparplan_felder(prefix, p=None):
     info = f"Nächste Ausführung: {naechster:%d.%m.%Y}" if naechster else "Keine weitere Ausführung."
     if termine and not p:
         info += (f" · {len(termine)} Termin(e) bis heute werden als fällig vorgeschlagen "
-                 "(einzeln buchen oder überspringen).")
+                 "(einzeln buchen oder überspringen, sonst bucht das Dashboard sie automatisch, "
+                 "falls das in den Einstellungen an ist).")
     st.caption(info)
     return werte
 

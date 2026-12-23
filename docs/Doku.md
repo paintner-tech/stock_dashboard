@@ -259,6 +259,18 @@ Die Daten liegen in der SQLite-Datenbank `config/depot.db` (nur lokal, nicht in 
 Die Datenbank hat eine Versionsnummer. Kommen später neue Tabellen oder Felder dazu, wird sie beim nächsten Start automatisch erweitert, ohne dass vorhandene Buchungen verloren gehen.
 
 
+### 5.5 Sparpläne automatisch buchen
+
+Beim Öffnen des Dashboards werden fällige Sparplan-Ausführungen gebucht, am Ausführungstag ab 15:00 Uhr deutscher Zeit. Ein Hinweis oben auf der Seite nennt jede Buchung mit Stück und Kurs.
+
+- **Kurs:** letzter gehandelter Kurs bis 15:00 Uhr, umgerechnet in Euro. Yahoo liefert Kurse verspätet; fehlt der Kurs noch, folgt der nächste Versuch nach 5 Minuten bzw. beim nächsten Öffnen. Gibt es für den Tag keinen Kurs um 15:00 Uhr (z. B. bei Terminen, die Jahre zurückliegen, oder US-Börsen, die erst um 15:30 Uhr öffnen), zählt ab dem Folgetag der Schlusskurs.
+- **Kein Handel am Termin:** Es gilt der nächste Handelstag.
+- **Stück** = Sparrate / Kurs. Die Gebühren kommen aus dem Sparplan.
+- **Keine Doppelbuchung:** Gibt es im Monat des Termins (oder in den 7 Tagen danach) schon einen Kauf des Wertpapiers, wird nicht automatisch gebucht. Käufe aus einem anderen Sparplan zählen dabei nicht. Der Termin bleibt im Tab „🔁 Sparpläne“ stehen und lässt sich von Hand buchen oder überspringen.
+- **Von Hand buchen** geht weiterhin. Solange der Tab „🔁 Sparpläne“ offen ist, bucht die Automatik nichts.
+
+Abschalten: **⚙️ Einstellungen** → „Fällige Sparpläne automatisch buchen“.
+
 ## 💼 6. Mein Portfolio
 
 ### 6.1 Depotwert in EUR mit Benchmark

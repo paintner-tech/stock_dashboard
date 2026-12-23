@@ -13,6 +13,7 @@ from buffett_score import calculate_buffett_score
 from trading_score import calculate_trading_score
 from fundamental_analysis import show_fundamental_analysis
 from comparison import show_comparison_tab
+from sparplan_auto_ansicht import sparplaene_automatisch_buchen
 from fx import convert_hist_to_eur, fetch_fx_history, normalize_currency
 
 # Importiere die erweiterte Chartanalyse (Dialog-Funktion)
@@ -162,6 +163,9 @@ selected_view = st.sidebar.radio(
 )
 st.session_state["view"] = selected_view
 st.sidebar.divider()
+
+# Fällige Sparpläne buchen, egal welche Ansicht offen ist
+sparplaene_automatisch_buchen()
 
 if selected_view == VIEW_OPTIONS[1]:
     from portfolio import show_portfolio_dashboard

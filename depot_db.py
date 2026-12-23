@@ -667,14 +667,14 @@ def _pruefe_offen(conn, sparplan_id, soll_datum):
 
 
 def sparplan_ausfuehren(conn, sparplan_id, soll_datum, datum, stueck, betrag, gebuehren=0.0,
-                        steuern=0.0):
+                        steuern=0.0, notiz=SPARPLAN_NOTIZ):
     """Bucht eine fällige Ausführung als Kauf. Gibt die id der Buchung zurück."""
     soll_datum = _datum_text(soll_datum)
     _pruefe_offen(conn, sparplan_id, soll_datum)
     wp = conn.execute("SELECT wertpapier_id FROM sparplaene WHERE id = ?",
                       (sparplan_id,)).fetchone()["wertpapier_id"]
     neu = _buchung_aus_eingabe(wp, KAUF, datum, betrag, stueck, gebuehren, steuern,
-                               notiz=SPARPLAN_NOTIZ)
+                               notiz=notiz)
     _pruefe_felder(neu)
     with conn:  # Buchung und Ausführung zusammen oder gar nicht
         cur = conn.execute(
