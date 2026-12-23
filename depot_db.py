@@ -119,6 +119,16 @@ MIGRATIONEN = [
         abgerufen  TEXT NOT NULL
     );
     """,
+    # Version 5: frühere ISIN/WKN eines Wertpapiers (z. B. nach einer Aktienzusammenlegung)
+    """
+    CREATE TABLE fruehere_kennungen (
+        id             INTEGER PRIMARY KEY,
+        wertpapier_id  INTEGER NOT NULL REFERENCES wertpapiere(id) ON DELETE CASCADE,
+        isin           TEXT,
+        wkn            TEXT,
+        geaendert      TEXT NOT NULL
+    );
+    """,
 ]
 
 SCHEMA_VERSION = len(MIGRATIONEN)
@@ -191,6 +201,57 @@ def wertpapier_anlegen(conn, ticker, name, typ="Aktie", isin=None, wkn=None):
 
 def wertpapiere(conn):
     return [dict(r) for r in conn.execute("SELECT * FROM wertpapiere ORDER BY name")]
+
+
+def fruehere_kennungen(conn, wertpapier_id):
+    """Frühere ISIN/WKN eines Wertpapiers, älteste zuerst."""
+    return [dict(r) for r in conn.execute(
+        "SELECT isin, wkn, geaendert FROM fruehere_kennungen WHERE wertpapier_id = ? ORDER BY id",
+        (wertpapier_id,))]
+
+
+def wertpapier_finden(conn, isin=None, wkn=None):
+    """id des Wertpapiers mit dieser ISIN, sonst WKN (oder None).
+
+    Aktuelle Kennungen gehen vor früheren.
+    """
+    for tabelle, spalte in (("wertpapiere", "id"), ("fruehere_kennungen", "wertpapier_id")):
+        for feld, wert in (("isin", isin), ("wkn", wkn)):
+            wert = str(wert or "").strip().upper()
+            if not wert:
+                continue
+            row = conn.execute(f"SELECT {spalte} FROM {tabelle} WHERE UPPER({feld}) = ? "
+                               "ORDER BY id DESC", (wert,)).fetchone()
+            if row:
+                return row[0]
+    return None
+
+
+def kennung_aendern(conn, wertpapier_id, isin, wkn=None):
+    """Gibt einem Wertpapier eine neue ISIN und WKN, z. B. nach einer Kapitalmaßnahme.
+
+    Die bisherigen Kennungen bleiben als frühere erhalten, damit auch ältere
+    Abrechnungen das Wertpapier finden. Buchungen bleiben unverändert.
+    """
+    isin = str(isin or "").strip().upper()
+    wkn = str(wkn or "").strip().upper() or None
+    if not isin:
+        raise BuchungsFehler("ISIN fehlt.")
+    alt = conn.execute("SELECT isin, wkn FROM wertpapiere WHERE id = ?", (wertpapier_id,)).fetchone()
+    if alt is None:
+        raise BuchungsFehler(f"Wertpapier {wertpapier_id} gibt es nicht.")
+    if (alt["isin"], alt["wkn"]) == (isin, wkn):
+        return
+    anderes = conn.execute("SELECT name FROM wertpapiere WHERE (isin = ? OR wkn = ?) AND id <> ?",
+                           (isin, wkn, wertpapier_id)).fetchone()
+    if anderes:
+        raise BuchungsFehler(f"Die ISIN {isin} oder WKN {wkn} hat schon „{anderes['name']}“.")
+    with conn:
+        if alt["isin"] or alt["wkn"]:
+            conn.execute("INSERT INTO fruehere_kennungen (wertpapier_id, isin, wkn, geaendert) "
+                         "VALUES (?, ?, ?, ?)", (wertpapier_id, alt["isin"], alt["wkn"], _jetzt()))
+        conn.execute("UPDATE wertpapiere SET isin = ?, wkn = ? WHERE id = ?",
+                     (isin, wkn, wertpapier_id))
 
 
 def ticker_aendern(conn, wertpapier_id, neuer_ticker):

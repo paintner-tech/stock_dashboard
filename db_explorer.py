@@ -29,6 +29,7 @@ BESCHREIBUNG = {
     "buchungen": "Käufe, Verkäufe und Dividenden mit Beträgen in Euro",
     "sparplaene": "Sparpläne mit Rate, Ausführungstag und Intervall",
     "sparplan_ausfuehrungen": "Gebuchte oder übersprungene Termine der Sparpläne",
+    "fruehere_kennungen": "Frühere ISIN und WKN nach einem Wechsel",
     "einstellungen": "Einstellungen, die vom Standard abweichen",
     "kurse": "Gespeicherte Tagesschlusskurse je Ticker",
     "kurs_abrufe": "Wann die Kurse je Ticker zuletzt geholt wurden",

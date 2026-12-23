@@ -443,6 +443,9 @@ def _ticker_aendern(conn, papiere, positionen, ohne_kurs):
             return
         try:
             pp_import.zuordnung_merken(w.get("isin"), alt, neu)
+            for k in db.fruehere_kennungen(conn, wp_id):  # PP kann noch die alte ISIN haben
+                if k["isin"]:
+                    pp_import.zuordnung_merken(k["isin"], alt, neu)
             gemerkt = ""
         except (OSError, ValueError) as exc:
             gemerkt = f" Für künftige Importe konnte er nicht gespeichert werden: {exc}"
@@ -769,15 +772,41 @@ def _wertpapier_label(w):
     return " · ".join(teile)
 
 
-def _wertpapier_zur_abrechnung(papiere, abrechnung):
-    """Sucht das Wertpapier der Abrechnung im Depot (über ISIN, sonst WKN)."""
-    for feld in ("isin", "wkn"):
-        wert = getattr(abrechnung, feld)
-        if wert:
-            treffer = [w["id"] for w in papiere if (w.get(feld) or "").upper() == wert.upper()]
-            if treffer:
-                return treffer[0]
-    return None
+def _kennung_zuordnen(conn, prefix, papiere, abrechnung):
+    """Bietet an, einem Wertpapier die ISIN/WKN der Abrechnung zu geben.
+
+    Rückgabe: id des Wertpapiers, wenn gerade bestätigt wurde, sonst None.
+    """
+    nach_id = {w["id"]: w for w in papiere}
+    vorschlag = ai.wertpapier_vorschlagen(papiere, abrechnung.name)
+    ids = list(nach_id)
+    with st.container(border=True):
+        st.markdown("**Hat das Wertpapier eine neue ISIN bekommen?** Das passiert z. B. nach einer "
+                    "Aktienzusammenlegung.")
+        wp_id = st.selectbox("Wertpapier im Depot", ids, format_func=lambda i: _wertpapier_label(nach_id[i]),
+                             index=ids.index(vorschlag) if vorschlag is not None else None,
+                             placeholder="Wertpapier wählen", key=f"{prefix}_kennung_{abrechnung.isin}")
+        if wp_id is None:
+            return None
+        w = nach_id[wp_id]
+        st.markdown(f"ISIN: {w.get('isin') or 'keine'} → **{abrechnung.isin}**  \n"
+                    f"WKN: {w.get('wkn') or 'keine'} → **{abrechnung.wkn}**")
+        st.caption("Alle Buchungen bleiben erhalten. Die alten Kennungen werden gemerkt, ältere "
+                   "Abrechnungen werden also weiter erkannt. Stückzahlen ändern sich dadurch nicht.")
+        if not st.button("✅ ISIN und WKN ändern", type="primary", key=f"{prefix}_kennung_ok"):
+            return None
+        try:
+            db.kennung_aendern(conn, wp_id, abrechnung.isin, abrechnung.wkn)
+        except BuchungsFehler as exc:
+            st.error(str(exc))
+            return None
+    gemerkt = ""
+    try:
+        pp_import.zuordnung_uebertragen(w.get("isin"), abrechnung.isin)
+    except (OSError, ValueError) as exc:
+        gemerkt = f" Die Ticker-Zuordnung für künftige Importe konnte nicht ergänzt werden: {exc}"
+    _merke_meldung(f"{w['name']} hat jetzt die ISIN {abrechnung.isin} und WKN {abrechnung.wkn}.{gemerkt}")
+    return wp_id
 
 
 def _abrechnung_hochladen(conn, art, prefix, papiere):
@@ -802,7 +831,8 @@ def _abrechnung_hochladen(conn, art, prefix, papiere):
             abrechnung, fehler = ai.pdf_lesen(datei.getvalue(), art=art), None
         except ai.AbrechnungsFehler as exc:
             abrechnung, fehler = None, str(exc)
-        wp_id = _wertpapier_zur_abrechnung(papiere, abrechnung) if abrechnung else None
+        wp_id = (db.wertpapier_finden(conn, abrechnung.isin, abrechnung.wkn)
+                 if abrechnung else None)
         if wp_id is not None:
             ss[f"{prefix}_wp"] = wp_id  # Auswahl darunter vorbelegen
             ss[f"{prefix}_wp{wp_id}_pdf_neu"] = True  # Felder einmal aus der Abrechnung füllen
@@ -817,8 +847,14 @@ def _abrechnung_hochladen(conn, art, prefix, papiere):
         kopf += f" · Gutschrift {_eur(abrechnung.netto)}"
     if wp_id is None:
         st.warning(f"{kopf}. Das Wertpapier (ISIN {abrechnung.isin}, WKN {abrechnung.wkn}) ist noch "
-                   "nicht im Depot. Bitte zuerst den Kauf erfassen, oder unten das Wertpapier wählen, "
-                   "falls es unter einer anderen ISIN angelegt ist.")
+                   "nicht im Depot. Hat sich nur die ISIN geändert, hier zuordnen, sonst zuerst den "
+                   "Kauf erfassen.")
+        wp_id = _kennung_zuordnen(conn, prefix, papiere, abrechnung)
+        if wp_id is not None:
+            ss[f"{prefix}_wp"] = wp_id
+            ss[f"{prefix}_wp{wp_id}_pdf_neu"] = True
+            ss[stand_key] = (kennung, abrechnung, None, wp_id)
+            st.rerun()
     else:
         st.success(f"{kopf}. Die Felder unten sind vorausgefüllt, bitte prüfen und speichern.")
     for hinweis in abrechnung.hinweise:

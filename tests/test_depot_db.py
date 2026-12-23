@@ -91,6 +91,24 @@ class TestWertpapiere(DepotTestCase):
         w = next(w for w in db.wertpapiere(self.conn) if w["id"] == wp)
         self.assertEqual((w["isin"], w["wkn"]), ("DE0007164600", "716460"))
 
+    def test_kennung_aendern_findet_neue_und_alte(self):
+        wp = db.wertpapier_anlegen(self.conn, "UNV0.DE", "Unilever", isin="GB00B10RZP78", wkn="A0JNE2")
+        self.assertIsNone(db.wertpapier_finden(self.conn, "GB00BVZK7T90", "A41NM1"))
+        db.kennung_aendern(self.conn, wp, "gb00bvzk7t90", "a41nm1")
+        for isin, wkn in (("GB00BVZK7T90", None), (None, "A41NM1"),
+                          ("GB00B10RZP78", None), (None, "A0JNE2")):
+            self.assertEqual(db.wertpapier_finden(self.conn, isin, wkn), wp)
+        db.kennung_aendern(self.conn, wp, "GB00BVZK7T90", "A41NM1")  # nichts zu tun
+        self.assertEqual(len(db.fruehere_kennungen(self.conn, wp)), 1)
+
+    def test_kennung_aendern_nicht_doppelt_vergeben(self):
+        a = db.wertpapier_anlegen(self.conn, "A.DE", "A", isin="DE0007164600")
+        b = db.wertpapier_anlegen(self.conn, "B.DE", "B", isin="GB00B10RZP78")
+        with self.assertRaises(db.BuchungsFehler):
+            db.kennung_aendern(self.conn, b, "DE0007164600")
+        self.assertEqual(db.wertpapier_finden(self.conn, "DE0007164600"), a)
+        self.assertEqual(db.fruehere_kennungen(self.conn, b), [])
+
     def test_ticker_und_name_normalisiert(self):
         wp = db.wertpapiere(self.conn)[0]
         self.assertEqual(wp["ticker"], "NVDA")
