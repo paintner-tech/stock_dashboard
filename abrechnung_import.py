@@ -106,6 +106,32 @@ def _eur(x):
     return f"{x:,.2f} €".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
+# Wörter, die nichts über das Unternehmen sagen (Rechtsform, Aktiengattung)
+_NAMENSZUSATZ = {"plc", "inc", "corp", "corporation", "ag", "se", "sa", "nv", "co", "kgaa", "ltd",
+                 "limited", "the", "ls", "dl", "eo", "sf", "on", "registered", "shares"}
+
+
+def _namensteile(name):
+    woerter = re.findall(r"\w+", str(name or "").replace(".", "").lower())
+    return {w for w in woerter if w not in _NAMENSZUSATZ and not w.isdigit()}
+
+
+def wertpapier_vorschlagen(papiere, name):
+    """Schlägt zu einem Namen aus der Abrechnung ein Wertpapier aus dem Depot vor.
+
+    Für den Fall, dass sich ISIN und WKN geändert haben. Die Wörter des kürzeren
+    Namens müssen alle im längeren vorkommen. Rückgabe: id, oder None, wenn
+    nichts oder mehr als ein Wertpapier passt.
+    """
+    gesucht = _namensteile(name)
+    treffer = []
+    for w in papiere:
+        teile = _namensteile(w["name"])
+        if teile and gesucht and (teile <= gesucht or gesucht <= teile):
+            treffer.append(w["id"])
+    return treffer[0] if len(treffer) == 1 else None
+
+
 # ---------------------------------------------------------------------------
 # ING
 # ---------------------------------------------------------------------------

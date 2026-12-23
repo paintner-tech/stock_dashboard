@@ -75,6 +75,26 @@ Gesamtbetrag zu Ihren Gunsten EUR 9,09
 """ + FUSS
 
 
+ING_GBP = """ING-DiBa AG
+Datum: 18.12.2026
+Dividendengutschrift
+ISIN (WKN) GB00BVZK7T90 (A41NM1)
+Wertpapierbezeichnung Unilever PLC
+Registered Shares LS-,035
+Nominale 39,55556 Stück
+Zins-/Dividendensatz 0,3907 GBP
+Ex-Tag 12.11.2026
+Zahltag 18.12.2026
+Brutto GBP 15,45
+Zwischensumme GBP 15,45
+Umg. z. Dev.-Kurs (0,839699) EUR 18,40
+Kapitalertragsteuer 24,51 % EUR 4,51
+Kirchensteuer 8,00 % EUR 0,36
+Solidaritätszuschlag 5,50 % EUR 0,24
+Gesamtbetrag zu Ihren Gunsten EUR 13,29
+""" + FUSS
+
+
 class TestZahl(unittest.TestCase):
     def test_deutsche_zahlen(self):
         self.assertEqual(ai.zahl("1.234,56"), 1234.56)
@@ -115,6 +135,15 @@ class TestIngDividende(unittest.TestCase):
         self.assertAlmostEqual(a.betrag, 9.09)
         self.assertEqual((a.steuern, a.quellensteuer, a.gebuehren), (0.0, 0.0, 0.0))
 
+    def test_gbp_dividende_mit_kirchensteuer(self):
+        a = ai.abrechnung_lesen(ING_GBP)
+        self.assertEqual((a.isin, a.wkn, a.name), ("GB00BVZK7T90", "A41NM1", "Unilever PLC"))
+        self.assertAlmostEqual(a.stueck, 39.55556)
+        self.assertAlmostEqual(a.betrag, 18.40)
+        self.assertAlmostEqual(a.steuern, 5.11)
+        self.assertEqual((a.quellensteuer, a.gebuehren), (0.0, 0.0))
+        self.assertAlmostEqual(a.netto, 13.29)
+
     def test_differenz_wird_gebuehr(self):
         text = ING_EUR.replace("EUR 2.162,73", "EUR 2.160,73")
         a = ai.abrechnung_lesen(text)
@@ -126,6 +155,18 @@ class TestIngDividende(unittest.TestCase):
         self.assertEqual(w["datum"], "2026-12-14")
         self.assertEqual(set(w), {"datum", "stueck", "betrag", "gebuehren", "steuern",
                                   "quellensteuer", "notiz"})
+
+
+class TestVorschlag(unittest.TestCase):
+    PAPIERE = [{"id": 1, "name": "UNILEVER PLC LS-,031111"},
+               {"id": 2, "name": "Vanguard FTSE All-World U.ETF"},
+               {"id": 3, "name": "Alphabet Inc. Class A"}, {"id": 4, "name": "Alphabet Inc. Class C"}]
+
+    def test_vorschlag_nur_wenn_eindeutig(self):
+        self.assertEqual(ai.wertpapier_vorschlagen(self.PAPIERE, "Unilever PLC"), 1)
+        self.assertIsNone(ai.wertpapier_vorschlagen(self.PAPIERE, "Vanguard FTSE Japan U.ETF"))
+        self.assertIsNone(ai.wertpapier_vorschlagen(self.PAPIERE, "Alphabet Inc."))
+        self.assertIsNone(ai.wertpapier_vorschlagen(self.PAPIERE, None))
 
 
 class TestErkennung(unittest.TestCase):

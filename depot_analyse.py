@@ -10,6 +10,7 @@ Zahlungsströme aus Sicht des Anlegers:
     Kauf      -(Kurswert + Gebühren + Steuern)
     Verkauf   +(Kurswert - Gebühren - Steuern)
     Dividende +Netto (Brutto - Steuern - Quellensteuer - Gebühren)
+    Split     0 (nur die Stückzahl ändert sich)
     Heute     +aktueller Depotwert (nur beim internen Zinsfuß)
 
 Interner Zinsfuß (IZF, XIRR): der Jahreszins, mit dem alle Zahlungen auf
@@ -28,7 +29,7 @@ from math import sqrt
 
 import pandas as pd
 
-from depot_db import DIVIDENDE, KAUF, VERKAUF, netto_dividende
+from depot_db import DIVIDENDE, KAUF, SPLIT, VERKAUF, netto_dividende, split_faktor_nach
 
 TRADING_DAYS = 252
 
@@ -156,9 +157,12 @@ def depot_verlauf_und_werte(buchungen, kurse, bis=None):
     aenderung = pd.DataFrame(0.0, index=tage, columns=preise.columns)
     fluss = pd.Series(0.0, index=tage)
     investiert = pd.Series(0.0, index=tage)
+    splits = [b for b in buchungen if b["art"] == SPLIT]
     for b in buchungen:
         tag = pd.Timestamp(b["datum"])
-        aenderung.loc[tag, b["wertpapier_id"]] += _stueck_aenderung(b)
+        # Yahoo gibt alle Kurse in heutigen Stücken an, also auch den Bestand so rechnen
+        faktor = split_faktor_nach(splits, b["wertpapier_id"], b["datum"])
+        aenderung.loc[tag, b["wertpapier_id"]] += _stueck_aenderung(b) * faktor
         fluss.loc[tag] -= zahlung(b)
         if b["art"] != DIVIDENDE:
             investiert.loc[tag] -= zahlung(b)

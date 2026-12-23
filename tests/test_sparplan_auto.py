@@ -119,6 +119,13 @@ class TestAutomatik(unittest.TestCase):
         self.innertags = balken("2026-03-02")
         self.assertEqual(len(self.buchen(berlin(2026, 3, 2, 18, 0))), 1)
 
+    def test_kurs_vor_einem_split(self):
+        # Kauf im Juli, Termin am 23.09., Split 1:2 am 01.10.: Der Yahoo-Kurs ist schon halbiert
+        db.buchung_anlegen(self.conn, self.wp, db.KAUF, "2026-07-01", 300, stueck=3)
+        db.buchung_anlegen(self.conn, self.wp, db.SPLIT, "2026-10-01", split_alt=1, split_neu=2)
+        g, = self.buchen(berlin(2026, 10, 2, 18, 0))
+        self.assertEqual((g["kurs"], g["stueck"]), (342.0, round(300 / 342, 6)))
+
 
 if __name__ == "__main__":
     unittest.main()

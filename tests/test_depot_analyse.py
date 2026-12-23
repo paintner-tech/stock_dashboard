@@ -14,12 +14,27 @@ import pandas as pd
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import depot_analyse as da  # noqa: E402
-from depot_db import DIVIDENDE, KAUF, VERKAUF  # noqa: E402
+from depot_db import DIVIDENDE, KAUF, SPLIT, VERKAUF  # noqa: E402
 
 
 def buchung(wp, art, datum, betrag, stueck=None, gebuehren=0.0, steuern=0.0, quellensteuer=0.0):
     return {"wertpapier_id": wp, "art": art, "datum": datum, "betrag": betrag, "stueck": stueck,
             "gebuehren": gebuehren, "steuern": steuern, "quellensteuer": quellensteuer}
+
+
+class TestSplit(unittest.TestCase):
+    def test_zusammenlegung_ohne_sprung(self):
+        # Kurs vor dem Split 80; Yahoo gibt ihn umgerechnet als 90 an
+        tage = pd.date_range("2025-12-04", "2025-12-12", freq="B")
+        kurse = {1: pd.Series(90.0, index=tage)}
+        split = {**buchung(1, SPLIT, "2025-12-09", 0.0), "split_alt": 9.0, "split_neu": 8.0}
+        b = [buchung(1, KAUF, "2025-12-04", 720, 9), split,
+             buchung(1, KAUF, "2025-12-09", 90, 1), buchung(1, VERKAUF, "2025-12-11", 180, 2)]
+        v = da.depot_verlauf(b, kurse)
+        self.assertAlmostEqual(v["wert"].iloc[0], 720)
+        self.assertAlmostEqual(v["wert"].loc["2025-12-09"], 810)
+        self.assertAlmostEqual(v["wert"].iloc[-1], 630)
+        self.assertLess(v["rendite"].abs().max(), 1e-9)
 
 
 class TestXirr(unittest.TestCase):

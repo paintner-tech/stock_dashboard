@@ -206,6 +206,8 @@ def automatisch_buchen(conn, jetzt=None, holen=yahoo_innertags, holen_tage=kc.ya
         # Noch einmal prüfen: Der Abruf dauert, inzwischen kann von Hand gebucht worden sein
         if schon_gekauft(conn, f):
             continue
+        # Yahoo rechnet Kurse vor einem Split auf heutige Stücke um
+        kurs *= db.split_faktor_nach(db.buchungen(conn, f["wertpapier_id"]), f["wertpapier_id"], tag)
         stueck = round(f["betrag"] / kurs, 6)
         try:
             bid = db.sparplan_ausfuehren(conn, f["sparplan_id"], f["soll_datum"], tag, stueck,
