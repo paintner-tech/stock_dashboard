@@ -13,6 +13,7 @@ from buffett_score import calculate_buffett_score
 from trading_score import calculate_trading_score
 from fundamental_analysis import show_fundamental_analysis
 from comparison import show_comparison_tab
+from menue import menueleiste
 from sparplan_auto_ansicht import sparplaene_automatisch_buchen
 from fx import convert_hist_to_eur, fetch_fx_history, normalize_currency
 
@@ -24,6 +25,7 @@ except ImportError:
 
 # --- PAGE CONFIG ---
 st.set_page_config(page_title="Aktien-Dashboard (EUR)", layout="wide")
+menueleiste()
 
 # Alle Konfigurationsdateien liegen zentral im Home-Verzeichnis des Benutzers.
 # Beispiel: /home/<user>/config/config.json
