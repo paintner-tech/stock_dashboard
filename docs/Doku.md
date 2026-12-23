@@ -232,6 +232,7 @@ Ein Verkauf ist nur möglich, wenn zu seinem Datum genug Stücke im Bestand sind
 
 - **Einstand** eines Kaufs = Kurswert + Gebühren + Steuern (Anschaffungsnebenkosten).
 - Bei einem Verkauf werden die **zuerst gekauften Stücke zuerst** verkauft (FIFO), so wie auch das Finanzamt rechnet. Der Einstand der verkauften Stücke wird anteilig aus diesen Käufen genommen.
+- Ein **Split** oder eine **Zusammenlegung** ändert nur die Stückzahl jedes Kaufs, nicht seinen Einstand. Er gilt ab Beginn des Buchungstages. Für den Verlauf wird der frühere Bestand in heutige Stücke umgerechnet, weil Yahoo auch die alten Kurse so angibt.
 - **Realisierter Gewinn** = Kurswert des Verkaufs − Verkaufsgebühren − Einstand der verkauften Stücke. Er ist **vor Steuern** angegeben, die Steuern werden getrennt summiert.
 - **Kursgewinn offen** = aktueller Kurswert − Einstand der noch gehaltenen Stücke.
 

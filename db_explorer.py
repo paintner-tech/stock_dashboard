@@ -26,7 +26,7 @@ class ExplorerFehler(ValueError):
 # Kurze Erklärung je Tabelle für die Übersicht
 BESCHREIBUNG = {
     "wertpapiere": "Aktien und ETFs mit Ticker, Name, ISIN und WKN",
-    "buchungen": "Käufe, Verkäufe und Dividenden mit Beträgen in Euro",
+    "buchungen": "Käufe, Verkäufe, Dividenden und Splits mit Beträgen in Euro",
     "sparplaene": "Sparpläne mit Rate, Ausführungstag und Intervall",
     "sparplan_ausfuehrungen": "Gebuchte oder übersprungene Termine der Sparpläne",
     "fruehere_kennungen": "Frühere ISIN und WKN nach einem Wechsel",
@@ -53,12 +53,25 @@ SELECT substr(datum, 1, 4) AS jahr,
  GROUP BY jahr
  ORDER BY jahr""",
     "Bestand je Wertpapier (Stück)": """\
-SELECT w.name, w.ticker,
-       sum(CASE b.art WHEN 'Kauf' THEN b.stueck WHEN 'Verkauf' THEN -b.stueck ELSE 0 END) AS stueck
-  FROM buchungen b
-  JOIN wertpapiere w ON w.id = b.wertpapier_id
- GROUP BY w.id
-HAVING round(stueck, 6) <> 0
+-- Buchungen der Reihe nach durchrechnen, weil ein Split den Bestand bis dahin umrechnet
+WITH RECURSIVE b AS (
+  SELECT *, row_number() OVER (PARTITION BY wertpapier_id ORDER BY datum,
+         CASE art WHEN 'Split' THEN 0 WHEN 'Kauf' THEN 1 ELSE 2 END, id) AS nr
+    FROM buchungen
+), stand(wp, nr, stueck) AS (
+  SELECT DISTINCT wertpapier_id, 0, 0.0 FROM buchungen
+  UNION ALL
+  SELECT s.wp, b.nr, CASE b.art WHEN 'Kauf' THEN s.stueck + b.stueck
+                                WHEN 'Verkauf' THEN s.stueck - b.stueck
+                                WHEN 'Split' THEN round(s.stueck * b.split_neu / b.split_alt, 5)
+                                ELSE s.stueck END
+    FROM stand s JOIN b ON b.wertpapier_id = s.wp AND b.nr = s.nr + 1
+)
+SELECT w.name, w.ticker, s.stueck
+  FROM stand s
+  JOIN wertpapiere w ON w.id = s.wp
+ WHERE s.nr = (SELECT max(nr) FROM stand x WHERE x.wp = s.wp)
+   AND round(s.stueck, 6) <> 0
  ORDER BY w.name""",
     "Anzahl Buchungen je Art und Jahr": """\
 SELECT substr(datum, 1, 4) AS jahr, art, count(*) AS anzahl

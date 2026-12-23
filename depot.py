@@ -1,4 +1,4 @@
-"""Ansicht "Mein Depot": echte Buchungen (Kauf, Verkauf, Dividende) in SQLite.
+"""Ansicht "Mein Depot": echte Buchungen (Kauf, Verkauf, Dividende, Split) in SQLite.
 
 Die Daten liegen in config/depot.db (siehe depot_db.py). Alle Beträge werden
 in EUR erfasst, so wie sie auf der Abrechnung des Brokers stehen.
@@ -17,9 +17,10 @@ import depot_db as db
 import einstellungen as einst
 import kurs_cache as kc
 import pp_import
-from depot_db import DIVIDENDE, KAUF, VERKAUF, BuchungsFehler
+from depot_db import ARTEN, DIVIDENDE, KAUF, SPLIT, VERKAUF, BuchungsFehler
 from ticker_search import ist_wkn, kennungen_aus_suchbegriff, wkn_zu_isin
 
+ART_NAMEN = {SPLIT: "Split / Zusammenlegung"}
 ETF_TYPES = ("ETF", "MUTUALFUND")
 
 
@@ -27,6 +28,18 @@ def _eur(value):
     if value is None:
         return "N/A"
     return f"{value:,.2f} €".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _stk(value):
+    return f"{value:.6f}".rstrip("0").rstrip(".").replace(".", ",")
+
+
+def _art_text(b):
+    """Buchungsart zur Anzeige, bei einem Split mit Verhältnis (z. B. „Zusammenlegung 9 → 8“)."""
+    if b["art"] != SPLIT:
+        return b["art"]
+    name = "Zusammenlegung" if b["split_neu"] < b["split_alt"] else "Split"
+    return f"{name} {_stk(b['split_alt'])} → {_stk(b['split_neu'])}"
 
 
 def _pct(value):
@@ -601,6 +614,33 @@ def _handel_rechnen(prefix, quelle):
         ss[f"{prefix}_betrag"] = round(stueck * kurs, 2)
 
 
+def _splitfelder(prefix, v):
+    c = st.columns(3)
+    datum = c[0].date_input("Datum", min_value=date(1990, 1, 1), max_value=date.today(),
+                            format="DD.MM.YYYY", key=f"{prefix}_datum",
+                            help="Erster Tag mit der neuen Stückzahl. Käufe an diesem Tag zählen "
+                                 "schon als neue Stücke.")
+    alt = _zahl(c[1], "Aus alten Stück", f"{prefix}_alt", v.get("split_alt"), step=1.0, format="%.4f",
+                help="Unilever 2025: aus 9 alten wurden 8 neue Aktien, also 9.")
+    neu = _zahl(c[2], "werden neue Stück", f"{prefix}_neu", v.get("split_neu"), step=1.0, format="%.4f",
+                help="Unilever 2025: 8. Bei einem Split 1 zu 10 steht links 1 und hier 10.")
+    notiz = st.text_input("Notiz (optional)", key=f"{prefix}_notiz")
+    return {"datum": datum, "stueck": None, "betrag": 0.0, "notiz": notiz,
+            "split_alt": alt, "split_neu": neu}
+
+
+def _split_vorschau(alle, wp_id, werte):
+    alt, neu = werte["split_alt"], werte["split_neu"]
+    vorher = db.bestand_vor_split(alle, wp_id, werte["datum"])
+    text = f"Bestand vor dem {werte['datum']:%d.%m.%Y}: **{_stk(vorher)} Stück**"
+    if alt > 0 and neu > 0:
+        text += f" → danach **{_stk(round(vorher * neu / alt, db.SPLIT_STELLEN))} Stück**"
+    st.markdown(text)
+    st.caption("Der Einstand bleibt gleich und verteilt sich auf die neuen Stücke. Bitte mit der "
+               "Mitteilung der Bank vergleichen; weicht der Bestand ab, fehlen meist Käufe davor. "
+               "Zahlt die Bank Bruchstücke aus, diese danach als Verkauf buchen.")
+
+
 def _buchungsfelder(art, prefix, vorgabe=None, bestand=None, neu_belegen=False):
     """Zeichnet die Eingabefelder und gibt die Werte als dict zurück.
 
@@ -618,6 +658,8 @@ def _buchungsfelder(art, prefix, vorgabe=None, bestand=None, neu_belegen=False):
     # angezeigte Felder eine neue Vorgabe (z. B. aus einer PDF-Abrechnung)
     st.session_state.setdefault(f"{prefix}_datum", date.fromisoformat(v["datum"]) if v else date.today())
     st.session_state.setdefault(f"{prefix}_notiz", v.get("notiz") or "")
+    if art == SPLIT:
+        return _splitfelder(prefix, v)
     c = st.columns(3 if art == DIVIDENDE else 4)
     datum = c[0].date_input("Datum", min_value=date(1990, 1, 1), max_value=date.today(),
                             format="DD.MM.YYYY", key=f"{prefix}_datum")
@@ -792,7 +834,8 @@ def _kennung_zuordnen(conn, prefix, papiere, abrechnung):
         st.markdown(f"ISIN: {w.get('isin') or 'keine'} → **{abrechnung.isin}**  \n"
                     f"WKN: {w.get('wkn') or 'keine'} → **{abrechnung.wkn}**")
         st.caption("Alle Buchungen bleiben erhalten. Die alten Kennungen werden gemerkt, ältere "
-                   "Abrechnungen werden also weiter erkannt. Stückzahlen ändern sich dadurch nicht.")
+                   "Abrechnungen werden also weiter erkannt. Stückzahlen ändern sich dadurch nicht: "
+                   f"Eine Zusammenlegung danach über die Buchungsart „{ART_NAMEN[SPLIT]}“ erfassen.")
         if not st.button("✅ ISIN und WKN ändern", type="primary", key=f"{prefix}_kennung_ok"):
             return None
         try:
@@ -871,9 +914,11 @@ def _tab_erfassen(conn):
     n = _nonce("erfassen")
     prefix = f"dp_neu_{n}"
     papiere = db.wertpapiere(conn)
-    positionen = db.positionen_berechnen(db.buchungen(conn))
+    alle = db.buchungen(conn)
+    positionen = db.positionen_berechnen(alle)
 
-    art = st.radio("Buchungsart", [KAUF, VERKAUF, DIVIDENDE], horizontal=True, key="dp_art")
+    art = st.radio("Buchungsart", ARTEN, horizontal=True, key="dp_art",
+                   format_func=lambda a: ART_NAMEN.get(a, a))
     importiert = None
     if art == DIVIDENDE and papiere:
         importiert = _abrechnung_hochladen(conn, art, prefix, papiere)
@@ -882,12 +927,12 @@ def _tab_erfassen(conn):
     if art == KAUF:
         optionen = [wahl_neu] + [w["id"] for w in papiere]
     else:
-        # Verkauf nur mit Bestand; Dividende für alle bekannten Wertpapiere
+        # Verkauf und Split nur mit Bestand; Dividende für alle bekannten Wertpapiere
         optionen = [w["id"] for w in papiere
                     if art == DIVIDENDE or positionen.get(w["id"], {}).get("stueck", 0) > 0]
         if not optionen:
             st.info("Es gibt noch keine Wertpapiere mit Bestand. Erfasse zuerst einen Kauf."
-                    if art == VERKAUF else "Es gibt noch keine Wertpapiere. Erfasse zuerst einen Kauf.")
+                    if art in (VERKAUF, SPLIT) else "Es gibt noch keine Wertpapiere. Erfasse zuerst einen Kauf.")
             return
     namen = {w["id"]: _wertpapier_label(w) for w in papiere}
     hilfe = ("Liste der schon erfassten Wertpapiere. Tippen filtert die Liste (Name, Ticker, "
@@ -914,7 +959,9 @@ def _tab_erfassen(conn):
         neu_belegen = st.session_state.pop(f"{prefix}_pdf_neu", False)
     werte = _buchungsfelder(art, prefix, vorgabe=vorgabe, neu_belegen=neu_belegen,
                             bestand=None if neu else positionen.get(auswahl, {}).get("stueck"))
-    if st.button(f"💾 {art} speichern", type="primary", key=f"{prefix}_speichern"):
+    if art == SPLIT:
+        _split_vorschau(alle, auswahl, werte)
+    if st.button(f"💾 {ART_NAMEN.get(art, art)} speichern", type="primary", key=f"{prefix}_speichern"):
         try:
             wp_id = auswahl
             if neu is not None:
@@ -925,8 +972,9 @@ def _tab_erfassen(conn):
             return
         name = neu[1] if neu is not None else next(w["name"] for w in papiere if w["id"] == wp_id)
         stueck = f" · {werte['stueck']:g} Stück".replace(".", ",") if werte["stueck"] else ""
-        _merke_meldung(f"{art} gespeichert: Nr. {bid} · {werte['datum']:%d.%m.%Y} · {name}{stueck} · "
-                       f"{_eur(werte['betrag'])}. Zu finden im Tab „📒 Buchungen“.")
+        betrag = f" · {_eur(werte['betrag'])}" if art != SPLIT else ""
+        _merke_meldung(f"{_art_text({'art': art, **werte})} gespeichert: Nr. {bid} · "
+                       f"{werte['datum']:%d.%m.%Y} · {name}{stueck}{betrag}. Zu finden im Tab „📒 Buchungen“.")
         _reset("erfassen")
         st.rerun()
 
@@ -936,6 +984,8 @@ def _tab_erfassen(conn):
 # ---------------------------------------------------------------------------
 
 def _gesamt(b):
+    if b["art"] == SPLIT:
+        return None
     if b["art"] == KAUF:
         return -(b["betrag"] + b["gebuehren"] + b["steuern"])
     if b["art"] == VERKAUF:
@@ -955,8 +1005,8 @@ def _tab_buchungen(conn):
     filter_wp = c[0].selectbox("Wertpapier", [None] + [p[0] for p in papiere],
                                format_func=lambda i: "Alle" if i is None else dict(papiere)[i],
                                key="dp_filter_wp")
-    filter_art = c[1].multiselect("Buchungsart", [KAUF, VERKAUF, DIVIDENDE],
-                                  default=[KAUF, VERKAUF, DIVIDENDE], key="dp_filter_art")
+    filter_art = c[1].multiselect("Buchungsart", ARTEN, default=ARTEN, key="dp_filter_art",
+                                  format_func=lambda a: ART_NAMEN.get(a, a))
     sortierung = st.radio("Sortierung", ["Buchungsdatum (neueste zuerst)", "Zuletzt erfasst zuerst"],
                           horizontal=True, key="dp_sortierung", label_visibility="collapsed")
     liste = [b for b in alle if (filter_wp is None or b["wertpapier_id"] == filter_wp)
@@ -969,9 +1019,9 @@ def _tab_buchungen(conn):
         st.caption(f"{len(liste)} von {len(alle)} Buchungen, ein Filter ist aktiv.")
 
     df = pd.DataFrame([{
-        "Nr.": b["id"], "Datum": pd.to_datetime(b["datum"]), "Art": b["art"],
+        "Nr.": b["id"], "Datum": pd.to_datetime(b["datum"]), "Art": _art_text(b),
         "Wertpapier": b["name"], "Ticker": b["ticker"], "Stück": b["stueck"],
-        "Kurswert/Brutto €": b["betrag"], "Gebühren €": b["gebuehren"], "Steuern €": b["steuern"],
+        "Kurswert/Brutto €": b["betrag"] if b["art"] != SPLIT else None, "Gebühren €": b["gebuehren"], "Steuern €": b["steuern"],
         "Quellensteuer €": b["quellensteuer"], "Gesamt €": _gesamt(b), "Notiz": b["notiz"] or "",
     } for b in liste])
     # Zeile anklicken wählt die Buchung zum Bearbeiten. Der Schlüssel hängt an Filter und
@@ -993,8 +1043,9 @@ def _tab_buchungen(conn):
     st.markdown("#### Buchung bearbeiten oder löschen")
     if not liste:
         return
-    labels = {b["id"]: f"Nr. {b['id']} · {pd.to_datetime(b['datum']):%d.%m.%Y} · {b['art']} · "
-                       f"{b['name']} · {_eur(b['betrag'])}" for b in liste}
+    labels = {b["id"]: f"Nr. {b['id']} · {pd.to_datetime(b['datum']):%d.%m.%Y} · {_art_text(b)} · "
+                       f"{b['name']}" + (f" · {_eur(b['betrag'])}" if b["art"] != SPLIT else "")
+              for b in liste}
     # Neu angeklickte Zeile übernehmen (nur bei einer Änderung, damit die Auswahlliste frei bleibt)
     zeilen = auswahl.selection.rows if auswahl else []
     angeklickt = liste[zeilen[0]]["id"] if zeilen and zeilen[0] < len(liste) else None
@@ -1008,12 +1059,12 @@ def _tab_buchungen(conn):
     prefix = f"dp_edit_{bid}_{_nonce('edit')}"
     bestand = None
     if b["art"] == VERKAUF:
-        # Obergrenze: heutiger Bestand plus die Stücke dieses Verkaufs
-        bestand = (db.positionen_berechnen(alle).get(b["wertpapier_id"], {}).get("stueck", 0)
-                   + b["stueck"])
+        # Obergrenze: heutiger Bestand (in Stücken von damals) plus die Stücke dieses Verkaufs
+        heute = db.positionen_berechnen(alle).get(b["wertpapier_id"], {}).get("stueck", 0)
+        bestand = heute / db.split_faktor_nach(alle, b["wertpapier_id"], b["datum"]) + b["stueck"]
     # Andere Buchung gewählt oder in der Datenbank geändert: Felder neu aus der Buchung füllen
     signatur = tuple(b[k] for k in ("id", "art", "datum", "stueck", "betrag", "gebuehren", "steuern",
-                                    "quellensteuer", "notiz"))
+                                    "quellensteuer", "notiz", "split_alt", "split_neu"))
     neu_belegen = st.session_state.get("dp_edit_signatur") != signatur
     st.session_state["dp_edit_signatur"] = signatur
     werte = _buchungsfelder(b["art"], prefix, vorgabe=b, bestand=bestand, neu_belegen=neu_belegen)
@@ -1086,6 +1137,9 @@ def _ausfuehrung_vorschlag(conn, f):
     kurs_tag, kurs = da.kurs_am(_kurse(conn, {f["ticker"]: soll}).get(f["ticker"]), tag)
     if kurs_tag is not None and kurs_tag >= soll:
         tag = kurs_tag
+    if kurs:
+        # Yahoo-Kurs auf die Stücke vor einem späteren Split zurückrechnen
+        kurs *= db.split_faktor_nach(db.buchungen(conn, f["wertpapier_id"]), f["wertpapier_id"], tag)
     return tag, kurs_tag, kurs
 
 

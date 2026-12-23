@@ -54,7 +54,7 @@ class TestExplorer(unittest.TestCase):
         self.assertEqual(schluessel["id"], "Primärschlüssel")
         self.assertEqual(schluessel["wertpapier_id"], "→ wertpapiere.id")
         self.assertTrue(any(i["Index"] == "idx_buchungen_wertpapier" for i in ex.indizes(self.conn, "buchungen")))
-        self.assertIn("CREATE TABLE buchungen", ex.create_sql(self.conn, "buchungen"))
+        self.assertRegex(ex.create_sql(self.conn, "buchungen"), 'CREATE TABLE "?buchungen')
 
     def test_tabelle_lesen_suche_sortierung_seiten(self):
         df, gesamt = ex.tabelle_lesen(self.conn, "wertpapiere", sortierung="ticker", absteigend=True)
@@ -89,6 +89,15 @@ class TestExplorer(unittest.TestCase):
         for titel, sql in ex.BEISPIELE.items():
             with self.subTest(titel):
                 ex.abfrage(self.conn, sql)
+
+    def test_beispiel_bestand_rechnet_split(self):
+        c = db.connect(self.path)
+        db.buchung_anlegen(c, self.wp, db.SPLIT, date(2025, 7, 1), split_alt=9, split_neu=8)
+        db.buchung_anlegen(c, self.wp, db.KAUF, date(2025, 7, 1), 100.0, stueck=1)
+        c.close()
+        df, _, _ = ex.abfrage(self.conn, ex.BEISPIELE["Bestand je Wertpapier (Stück)"])
+        self.assertEqual(list(df["ticker"]), ["GOOG"])
+        self.assertAlmostEqual(df["stueck"].iloc[0], 9.88889)
 
     # --- Nur lesen ---------------------------------------------------------
 

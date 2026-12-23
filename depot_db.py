@@ -1,6 +1,6 @@
 """Datenhaltung und Berechnungen für die Ansicht "Mein Depot" (SQLite).
 
-Gespeichert werden Wertpapiere, Buchungen (Kauf, Verkauf, Dividende),
+Gespeichert werden Wertpapiere, Buchungen (Kauf, Verkauf, Dividende, Split),
 Sparpläne mit ihren erledigten Ausführungen, Einstellungen und
 zwischengespeicherte Tageskurse.
 Bestände, Einstand und Gewinne werden immer aus den Buchungen berechnet.
@@ -23,13 +23,19 @@ DEPOT_FILE = Path(__file__).parent / "config" / "depot.db"
 KAUF = "Kauf"
 VERKAUF = "Verkauf"
 DIVIDENDE = "Dividende"
-ARTEN = (KAUF, VERKAUF, DIVIDENDE)
+SPLIT = "Split"  # Aktiensplit oder Zusammenlegung: aus split_alt Stück werden split_neu
+ARTEN = (KAUF, VERKAUF, DIVIDENDE, SPLIT)
 
 # Reihenfolge innerhalb eines Tages: erst kaufen, dann verkaufen. So ist ein
 # Kauf und Verkauf am selben Tag möglich, egal in welcher Reihenfolge erfasst.
-_ART_REIHENFOLGE = {KAUF: 0, DIVIDENDE: 1, VERKAUF: 2}
+# Ein Split gilt ab Tagesbeginn, Käufe an diesem Tag sind schon neue Stücke.
+_ART_REIHENFOLGE = {SPLIT: -1, KAUF: 0, DIVIDENDE: 1, VERKAUF: 2}
 
 EPS = 1e-9
+
+# Nach einem Split wird der Bestand so gerundet, wie Banken Bruchstücke ausweisen.
+# Sonst ließe sich der ausgewiesene Bestand nicht ganz verkaufen.
+SPLIT_STELLEN = 5
 
 
 class BuchungsFehler(ValueError):
@@ -129,6 +135,34 @@ MIGRATIONEN = [
         geaendert      TEXT NOT NULL
     );
     """,
+    # Version 6: Buchungsart Split. SQLite kann ein CHECK nicht ändern, deshalb wird die
+    # Tabelle neu angelegt und umkopiert (migrate schaltet dafür die Fremdschlüssel ab).
+    """
+    CREATE TABLE buchungen_neu (
+        id             INTEGER PRIMARY KEY,
+        wertpapier_id  INTEGER NOT NULL REFERENCES wertpapiere(id) ON DELETE RESTRICT,
+        art            TEXT NOT NULL CHECK (art IN ('Kauf', 'Verkauf', 'Dividende', 'Split')),
+        datum          TEXT NOT NULL,
+        stueck         REAL,
+        betrag         REAL NOT NULL CHECK (betrag >= 0),
+        gebuehren      REAL NOT NULL DEFAULT 0 CHECK (gebuehren >= 0),
+        steuern        REAL NOT NULL DEFAULT 0 CHECK (steuern >= 0),
+        quellensteuer  REAL NOT NULL DEFAULT 0 CHECK (quellensteuer >= 0),
+        notiz          TEXT,
+        erfasst        TEXT NOT NULL,
+        split_alt      REAL,
+        split_neu      REAL,
+        CHECK (art <> 'Split' OR (split_alt > 0 AND split_neu > 0
+                                  AND split_alt IS NOT NULL AND split_neu IS NOT NULL))
+    );
+    INSERT INTO buchungen_neu (id, wertpapier_id, art, datum, stueck, betrag, gebuehren, steuern,
+                               quellensteuer, notiz, erfasst)
+        SELECT id, wertpapier_id, art, datum, stueck, betrag, gebuehren, steuern,
+               quellensteuer, notiz, erfasst FROM buchungen;
+    DROP TABLE buchungen;
+    ALTER TABLE buchungen_neu RENAME TO buchungen;
+    CREATE INDEX idx_buchungen_wertpapier ON buchungen(wertpapier_id, datum);
+    """,
 ]
 
 SCHEMA_VERSION = len(MIGRATIONEN)
@@ -152,10 +186,23 @@ def migrate(conn):
         raise RuntimeError(
             f"Die Datenbank hat Version {version}, dieses Programm kennt nur bis "
             f"{SCHEMA_VERSION}. Bitte das Dashboard aktualisieren.")
-    for nummer in range(version, SCHEMA_VERSION):
-        # Schritt und neue Versionsnummer in einer Transaktion: ganz oder gar nicht
-        conn.executescript("BEGIN;" + MIGRATIONEN[nummer] +
-                           f";PRAGMA user_version = {nummer + 1};COMMIT;")
+    if version == SCHEMA_VERSION:
+        return SCHEMA_VERSION
+    # Beim Ersetzen einer Tabelle würden aktive Fremdschlüssel Verweise auf sie löschen.
+    # Der Schalter wirkt nur außerhalb einer Transaktion.
+    fremdschluessel = conn.execute("PRAGMA foreign_keys").fetchone()[0]
+    conn.execute("PRAGMA foreign_keys = OFF")
+    try:
+        for nummer in range(version, SCHEMA_VERSION):
+            # Schritt und neue Versionsnummer in einer Transaktion: ganz oder gar nicht
+            conn.executescript("BEGIN;" + MIGRATIONEN[nummer] +
+                               f";PRAGMA user_version = {nummer + 1};COMMIT;")
+    except sqlite3.Error:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
+    finally:
+        conn.execute(f"PRAGMA foreign_keys = {fremdschluessel}")
     return SCHEMA_VERSION
 
 
@@ -313,6 +360,12 @@ def _pruefe_felder(b):
         abzug = (b.get("gebuehren") or 0) + (b.get("steuern") or 0) + (b.get("quellensteuer") or 0)
         if abzug > b["betrag"] + EPS:
             raise BuchungsFehler("Steuern und Gebühren sind höher als die Bruttodividende.")
+    if b["art"] == SPLIT:
+        alt, neu = b.get("split_alt") or 0, b.get("split_neu") or 0
+        if alt <= 0 or neu <= 0:
+            raise BuchungsFehler("Beim Verhältnis müssen alte und neue Stück größer 0 sein.")
+        if abs(alt - neu) < EPS:
+            raise BuchungsFehler("Alte und neue Stück sind gleich, damit ändert sich nichts.")
     if date.fromisoformat(b["datum"]) > date.today():
         raise BuchungsFehler("Das Datum liegt in der Zukunft.")
 
@@ -325,11 +378,38 @@ def _sortierschluessel(b):
     return (b["datum"], _ART_REIHENFOLGE[b["art"]], b.get("id") or 0)
 
 
+def _nach_split(stueck, b):
+    """Bestand nach einem Split, gerundet wie bei der Bank."""
+    return round(stueck * b["split_neu"] / b["split_alt"], SPLIT_STELLEN)
+
+
+def bestand_vor_split(alle_buchungen, wertpapier_id, datum):
+    """Bestand eines Wertpapiers am Ende des Vortags von datum."""
+    datum = _datum_text(datum)
+    vorher = [b for b in alle_buchungen if b["wertpapier_id"] == wertpapier_id and b["datum"] < datum]
+    return positionen_berechnen(vorher).get(wertpapier_id, {}).get("stueck", 0.0)
+
+
+def split_faktor_nach(alle_buchungen, wertpapier_id, datum):
+    """Faktor aller Splits nach datum: aus 1 Stück von damals wurden heute so viele.
+
+    Yahoo rechnet alte Kurse auf heutige Stücke um. Kurs von damals = Yahoo-Kurs × Faktor.
+    """
+    datum = _datum_text(datum)
+    faktor = 1.0
+    for b in alle_buchungen:
+        if b["art"] == SPLIT and b["wertpapier_id"] == wertpapier_id and b["datum"] > datum:
+            faktor *= b["split_neu"] / b["split_alt"]
+    return faktor
+
+
 def _pruefe_bestand(buchungen_eines_wertpapiers):
     """Stellt sicher, dass der Bestand zu keinem Zeitpunkt negativ wird."""
     bestand = 0.0
     for b in sorted(buchungen_eines_wertpapiers, key=_sortierschluessel):
-        if b["art"] == KAUF:
+        if b["art"] == SPLIT:
+            bestand = _nach_split(bestand, b)
+        elif b["art"] == KAUF:
             bestand += b["stueck"]
         elif b["art"] == VERKAUF:
             if b["stueck"] > bestand + EPS:
@@ -340,7 +420,9 @@ def _pruefe_bestand(buchungen_eines_wertpapiers):
 
 
 def _buchung_aus_eingabe(wertpapier_id, art, datum, betrag, stueck=None, gebuehren=0.0,
-                         steuern=0.0, quellensteuer=0.0, notiz=None):
+                         steuern=0.0, quellensteuer=0.0, notiz=None, split_alt=None, split_neu=None):
+    if art == SPLIT:  # ein Split bewegt kein Geld
+        stueck, betrag, gebuehren, steuern = None, 0.0, 0.0, 0.0
     return {
         "wertpapier_id": int(wertpapier_id),
         "art": art,
@@ -351,27 +433,38 @@ def _buchung_aus_eingabe(wertpapier_id, art, datum, betrag, stueck=None, gebuehr
         "steuern": float(steuern or 0),
         "quellensteuer": float(quellensteuer or 0) if art == DIVIDENDE else 0.0,
         "notiz": (str(notiz).strip() or None) if notiz is not None else None,
+        "split_alt": float(split_alt or 0) if art == SPLIT else None,
+        "split_neu": float(split_neu or 0) if art == SPLIT else None,
     }
 
 
-def buchung_anlegen(conn, wertpapier_id, art, datum, betrag, stueck=None, gebuehren=0.0,
-                    steuern=0.0, quellensteuer=0.0, notiz=None):
+def buchung_anlegen(conn, wertpapier_id, art, datum, betrag=0.0, stueck=None, gebuehren=0.0,
+                    steuern=0.0, quellensteuer=0.0, notiz=None, split_alt=None, split_neu=None):
     """Legt eine Buchung an und gibt ihre id zurück.
 
     betrag: Kauf/Verkauf = Kurswert (Stück x Kurs) in EUR ohne Gebühren und
     Steuern; Dividende = Bruttobetrag in EUR.
     stueck: bei Dividende optional (Stückzahl am Ex-Tag, nur zur Info).
+    split_alt, split_neu: nur beim Split, aus split_alt Stück werden split_neu.
     """
     neu = _buchung_aus_eingabe(wertpapier_id, art, datum, betrag, stueck, gebuehren,
-                               steuern, quellensteuer, notiz)
+                               steuern, quellensteuer, notiz, split_alt, split_neu)
     _pruefe_felder(neu)
-    _pruefe_bestand(buchungen(conn, wertpapier_id) + [neu])
+    bisher = buchungen(conn, wertpapier_id)
+    if art == SPLIT:
+        if bestand_vor_split(bisher, neu["wertpapier_id"], neu["datum"]) <= EPS:
+            raise BuchungsFehler(f"Vor dem {_datum_de(neu['datum'])} gab es keinen Bestand.")
+        if any(b["art"] == SPLIT and b["datum"] == neu["datum"] for b in bisher):
+            raise BuchungsFehler(f"Am {_datum_de(neu['datum'])} ist schon ein Split erfasst.")
+    _pruefe_bestand(bisher + [neu])
     with conn:
         cur = conn.execute(
-            "INSERT INTO buchungen (wertpapier_id, art, datum, stueck, betrag, gebuehren, "
-            "steuern, quellensteuer, notiz, erfasst) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO buchungen (wertpapier_id, art, datum, stueck, betrag, gebuehren, steuern, "
+            "quellensteuer, notiz, erfasst, split_alt, split_neu) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (neu["wertpapier_id"], neu["art"], neu["datum"], neu["stueck"], neu["betrag"],
-             neu["gebuehren"], neu["steuern"], neu["quellensteuer"], neu["notiz"], _jetzt()))
+             neu["gebuehren"], neu["steuern"], neu["quellensteuer"], neu["notiz"], _jetzt(),
+             neu["split_alt"], neu["split_neu"]))
     return cur.lastrowid
 
 
@@ -381,7 +474,8 @@ def buchung_aendern(conn, buchung_id, **felder):
     if alt is None:
         raise BuchungsFehler(f"Buchung {buchung_id} gibt es nicht.")
     werte = {k: alt[k] for k in ("wertpapier_id", "art", "datum", "betrag", "stueck",
-                                 "gebuehren", "steuern", "quellensteuer", "notiz")}
+                                 "gebuehren", "steuern", "quellensteuer", "notiz",
+                                 "split_alt", "split_neu")}
     werte.update(felder)
     neu = _buchung_aus_eingabe(**werte)
     neu["id"] = buchung_id
@@ -393,9 +487,11 @@ def buchung_aendern(conn, buchung_id, **felder):
     with conn:
         conn.execute(
             "UPDATE buchungen SET wertpapier_id = ?, art = ?, datum = ?, stueck = ?, betrag = ?, "
-            "gebuehren = ?, steuern = ?, quellensteuer = ?, notiz = ? WHERE id = ?",
+            "gebuehren = ?, steuern = ?, quellensteuer = ?, notiz = ?, split_alt = ?, split_neu = ? "
+            "WHERE id = ?",
             (neu["wertpapier_id"], neu["art"], neu["datum"], neu["stueck"], neu["betrag"],
-             neu["gebuehren"], neu["steuern"], neu["quellensteuer"], neu["notiz"], buchung_id))
+             neu["gebuehren"], neu["steuern"], neu["quellensteuer"], neu["notiz"],
+             neu["split_alt"], neu["split_neu"], buchung_id))
 
 
 def buchung_loeschen(conn, buchung_id):
@@ -457,7 +553,13 @@ def positionen_berechnen(alle_buchungen):
         p["steuern"] += b["steuern"]
         p["quellensteuer"] += b["quellensteuer"]
 
-        if b["art"] == KAUF:
+        if b["art"] == SPLIT:
+            # Nur die Stücke ändern sich; Einstand und Kaufdatum jedes Kaufs bleiben
+            vorher = sum(lot[0] for lot in offene)
+            faktor = _nach_split(vorher, b) / vorher if vorher > EPS else 0.0
+            for lot in offene:
+                lot[0] *= faktor
+        elif b["art"] == KAUF:
             offene.append([b["stueck"], kosten_kauf(b)])
             p["erster_kauf"] = p["erster_kauf"] or b["datum"]
         elif b["art"] == VERKAUF:
