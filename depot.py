@@ -857,13 +857,17 @@ def _kennung_zuordnen(conn, prefix, papiere, abrechnung):
     return wp_id
 
 
-def _abrechnung_hochladen(conn, art, prefix, papiere):
+def _abrechnung_hochladen(conn, art, prefix, papiere, positionen):
     """Upload-Feld für die PDF-Abrechnung (Reinziehen oder Datei wählen).
 
     Bei einer neuen Datei wird sie gelesen, das Wertpapier über die ISIN im Depot
     gesucht und in der Auswahl darunter vorbelegt. Rückgabe: (wertpapier_id, Abrechnung)
-    oder None. Muss vor der Wertpapier-Auswahl gezeichnet werden.
+    oder None. Bei einem Kauf ist wertpapier_id None, wenn das Wertpapier neu ist; dann
+    ist die Suche darunter mit der ISIN vorbelegt.
+    Muss vor der Wertpapier-Auswahl gezeichnet werden.
     """
+    if art == VERKAUF:  # verkaufen lässt sich nur, was im Bestand ist
+        papiere = [w for w in papiere if positionen.get(w["id"], {}).get("stueck", 0) > 0]
     datei = st.file_uploader(f"📄 {art}-Abrechnung als PDF hierher ziehen oder auswählen (optional)",
                              type=["pdf"], key=f"{prefix}_pdf",
                              help="Die Felder werden aus der Abrechnung vorausgefüllt. Bitte vor dem "
@@ -882,22 +886,41 @@ def _abrechnung_hochladen(conn, art, prefix, papiere):
         wp_id = (db.wertpapier_finden(conn, abrechnung.isin, abrechnung.wkn)
                  if abrechnung else None)
         if wp_id is not None:
-            ss[f"{prefix}_wp"] = wp_id  # Auswahl darunter vorbelegen
-            ss[f"{prefix}_wp{wp_id}_pdf_neu"] = True  # Felder einmal aus der Abrechnung füllen
+            if art != VERKAUF or any(w["id"] == wp_id for w in papiere):
+                ss[f"{prefix}_wp"] = wp_id  # Auswahl darunter vorbelegen
+                ss[f"{prefix}_wp{wp_id}_pdf_neu"] = True  # Felder einmal aus der Abrechnung füllen
+        elif abrechnung and art == KAUF:
+            ss[f"{prefix}_wp"] = WAHL_NEU
+            ss[f"{prefix}_pdf_neu"] = True
+            ss[f"{prefix}_suche"] = abrechnung.isin
+            try:
+                gefunden = _suche_ausfuehren(abrechnung.isin)
+            except Exception as exc:  # Netz: Die Suche lässt sich darunter wiederholen
+                gefunden = ([], f"Fehler bei der Suche: {exc}")
+            ss[f"{prefix}_suchergebnis"] = (*gefunden, abrechnung.isin, abrechnung.wkn)
         ss[stand_key] = (kennung, abrechnung, fehler, wp_id)
     _, abrechnung, fehler, wp_id = ss[stand_key]
     if fehler:
         st.error(f"Die Abrechnung konnte nicht gelesen werden: {fehler}")
         return None
     kopf = (f"{abrechnung.bank}-Abrechnung gelesen: {abrechnung.name or abrechnung.isin} · "
-            f"Zahltag {abrechnung.datum:%d.%m.%Y}")
+            f"{'Zahltag' if art == DIVIDENDE else 'Ausführung'} {abrechnung.datum:%d.%m.%Y}")
     if abrechnung.netto is not None:
-        kopf += f" · Gutschrift {_eur(abrechnung.netto)}"
+        kopf += f" · {'Belastung' if art == KAUF else 'Gutschrift'} {_eur(abrechnung.netto)}"
+    if wp_id is not None and art == VERKAUF and all(w["id"] != wp_id for w in papiere):
+        st.error(f"{kopf}. Von diesem Wertpapier ist kein Bestand vorhanden. Bitte zuerst den "
+                 "fehlenden Kauf erfassen oder prüfen, ob der Verkauf schon gebucht ist.")
+        return None
     if wp_id is None:
-        st.warning(f"{kopf}. Das Wertpapier (ISIN {abrechnung.isin}, WKN {abrechnung.wkn}) ist noch "
-                   "nicht im Depot. Hat sich nur die ISIN geändert, hier zuordnen, sonst zuerst den "
-                   "Kauf erfassen.")
-        wp_id = _kennung_zuordnen(conn, prefix, papiere, abrechnung)
+        if art == KAUF:
+            st.info(f"{kopf}. Das Wertpapier (ISIN {abrechnung.isin}, WKN {abrechnung.wkn}) wurde im "
+                    "Depot nicht gefunden. Ist es neu, unten das passende Suchergebnis wählen. Ist es "
+                    "schon mit anderer oder ohne ISIN erfasst, hier zuordnen:")
+        else:
+            st.warning(f"{kopf}. Das Wertpapier (ISIN {abrechnung.isin}, WKN {abrechnung.wkn}) ist noch "
+                       "nicht im Depot. Hat sich nur die ISIN geändert, hier zuordnen, sonst zuerst den "
+                       "Kauf erfassen.")
+        wp_id = _kennung_zuordnen(conn, prefix, papiere, abrechnung) if papiere else None
         if wp_id is not None:
             ss[f"{prefix}_wp"] = wp_id
             ss[f"{prefix}_wp{wp_id}_pdf_neu"] = True
@@ -910,9 +933,29 @@ def _abrechnung_hochladen(conn, art, prefix, papiere):
     doppelt = [b for b in db.buchungen(conn, wp_id) if b["art"] == art
                and b["datum"] == abrechnung.datum.isoformat()] if wp_id is not None else []
     if doppelt:
-        st.warning(f"Für dieses Wertpapier gibt es am {abrechnung.datum:%d.%m.%Y} schon eine "
-                   f"{art} (Nr. {', '.join(str(b['id']) for b in doppelt)}). Bitte nicht doppelt buchen.")
+        st.warning(f"Für dieses Wertpapier gibt es am {abrechnung.datum:%d.%m.%Y} schon "
+                   f"{'eine' if art == DIVIDENDE else 'einen'} {art} "
+                   f"(Nr. {', '.join(str(b['id']) for b in doppelt)}). Bitte nicht doppelt buchen.")
+    elif art == KAUF and wp_id is not None:
+        # Die Sparplan-Automatik bucht zum Termin, die Bank führt oft Tage daneben aus
+        nahe = [b for b in db.buchungen(conn, wp_id) if b["art"] == KAUF
+                and str(b["notiz"] or "").startswith(db.SPARPLAN_NOTIZ)
+                and abs((date.fromisoformat(b["datum"]) - abrechnung.datum).days) <= 7]
+        if nahe:
+            st.warning("Kurz davor oder danach ist schon eine Sparplan-Ausführung gebucht ("
+                       + ", ".join(f"Nr. {b['id']} vom {date.fromisoformat(b['datum']):%d.%m.%Y}"
+                                   for b in nahe)
+                       + "). Ist es dieselbe, bitte dort im Tab „📒 Buchungen“ die Werte anpassen, "
+                         "statt neu zu buchen.")
+    if art == VERKAUF and wp_id is not None:
+        bestand = positionen[wp_id]["stueck"]
+        if abrechnung.stueck > bestand + db.EPS:
+            st.warning(f"Verkauft wurden {_stk(abrechnung.stueck)} Stück, im Dashboard sind nur "
+                       f"{_stk(bestand)}. Es fehlt also ein Kauf oder Split, bitte zuerst erfassen.")
     return wp_id, abrechnung
+
+
+WAHL_NEU = "🔎 Neues Wertpapier suchen"
 
 
 def _tab_erfassen(conn):
@@ -925,12 +968,11 @@ def _tab_erfassen(conn):
     art = st.radio("Buchungsart", ARTEN, horizontal=True, key="dp_art",
                    format_func=lambda a: ART_NAMEN.get(a, a))
     importiert = None
-    if art == DIVIDENDE and papiere:
-        importiert = _abrechnung_hochladen(conn, art, prefix, papiere)
+    if art == KAUF or (art in (VERKAUF, DIVIDENDE) and papiere):
+        importiert = _abrechnung_hochladen(conn, art, prefix, papiere, positionen)
 
-    wahl_neu = "🔎 Neues Wertpapier suchen"
     if art == KAUF:
-        optionen = [wahl_neu] + [w["id"] for w in papiere]
+        optionen = [WAHL_NEU] + [w["id"] for w in papiere]
     else:
         # Verkauf und Split nur mit Bestand; Dividende für alle bekannten Wertpapiere
         optionen = [w["id"] for w in papiere
@@ -948,7 +990,7 @@ def _tab_erfassen(conn):
                            format_func=lambda o: namen.get(o, o), key=f"{prefix}_wp", help=hilfe)
 
     neu = None
-    if auswahl == wahl_neu:
+    if auswahl == WAHL_NEU:
         neu = _wertpapier_suche(prefix)
         if neu is None:
             return
@@ -959,7 +1001,7 @@ def _tab_erfassen(conn):
     if neu is None:
         prefix = f"{prefix}_wp{auswahl}"  # andere Aktie gewählt: Felder neu vorbelegen
     vorgabe, neu_belegen = None, False
-    if importiert and importiert[0] == auswahl and neu is None:
+    if importiert and importiert[0] == (auswahl if neu is None else None):
         vorgabe = importiert[1].buchungswerte()
         neu_belegen = st.session_state.pop(f"{prefix}_pdf_neu", False)
     werte = _buchungsfelder(art, prefix, vorgabe=vorgabe, neu_belegen=neu_belegen,
@@ -970,7 +1012,9 @@ def _tab_erfassen(conn):
         try:
             wp_id = auswahl
             if neu is not None:
-                wp_id = db.wertpapier_anlegen(conn, neu[0], neu[1], neu[2], isin=neu[3], wkn=neu[4])
+                wp_id = db.wertpapier_anlegen(conn, neu[0], neu[1], neu[2],
+                                              isin=neu[3] or (vorgabe and importiert[1].isin),
+                                              wkn=neu[4] or (vorgabe and importiert[1].wkn))
             bid = db.buchung_anlegen(conn, wp_id, art, **werte)
         except BuchungsFehler as exc:
             st.error(str(exc))

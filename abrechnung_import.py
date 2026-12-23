@@ -9,8 +9,7 @@ Aufbau, damit später weitere Banken und Buchungsarten dazukommen können:
   ``depot_db.buchung_anlegen`` (datum, stueck, betrag, gebuehren, steuern,
   quellensteuer, notiz), alle Beträge in Euro.
 
-Bisher: ING Dividenden-/Ertragsgutschrift. Kauf und Verkauf werden erkannt,
-aber noch nicht gelesen (``NichtUnterstuetzt``).
+Bisher: ING Dividenden-/Ertragsgutschrift, Kauf (auch aus Sparplan) und Verkauf.
 """
 
 import io
@@ -43,7 +42,7 @@ class Abrechnung:
     gebuehren: float = 0.0
     steuern: float = 0.0
     quellensteuer: float = 0.0
-    netto: float | None = None    # Gutschrift laut Abrechnung, zur Kontrolle
+    netto: float | None = None    # Gutschrift (Kauf: Belastung) laut Abrechnung, zur Kontrolle
     notiz: str = ""
     hinweise: list[str] = field(default_factory=list)
 
@@ -218,10 +217,62 @@ def _ing_dividende(text):
                       quellensteuer=round(qst, 2), netto=netto, notiz=notiz, hinweise=hinweise)
 
 
-def _noch_nicht(bank, art):
-    def leser(_text):
-        raise NichtUnterstuetzt(f"{art}-Abrechnungen der {bank} werden noch nicht unterstützt.")
-    return leser
+def _ing_handel(text, art):
+    """Kauf oder Verkauf. Gebühren sind immer die Differenz zum Endbetrag.
+
+    So stimmt die Belastung bzw. Gutschrift auf den Cent, egal wie die einzelnen
+    Entgelte (Provision, Handelsplatz, Rabatt, Börsensteuer) heißen.
+    """
+    isin, wkn, name = _ing_wertpapier(text)
+    hinweise = []
+
+    m = _pflicht(rf"^Nominale\s+(?:Stück\s+({_ZAHL})|({_ZAHL})\s+Stück)\s*$", text, "Nominale (Stück)")
+    stueck = zahl(m.group(1) or m.group(2))
+
+    m = _pflicht(r"^(?:Ausführungstag|Schlusstag)\b.*?(\d{2}\.\d{2}\.\d{4})", text, "Ausführungstag")
+    datum = _datum(m.group(1))
+
+    m = _pflicht(rf"^(?:Endbetrag|Gesamtbetrag) zu Ihren (Gunsten|Lasten)\s+EUR\s+({_ZAHL})\s*$", text,
+                 "Endbetrag zu Ihren Gunsten/Lasten")
+    endbetrag = zahl(m.group(2)) * (1 if (m.group(1) == "Lasten") == (art == KAUF) else -1)
+
+    m = _pflicht(rf"^Kurswert\s+([A-Z]{{3}})\s+({_ZAHL})\s*$", text, "Kurswert")
+    waehrung, kurswert = m.group(1), zahl(m.group(2))
+    if waehrung != "EUR":
+        devisen = _suche(rf"^Umg\. z\. Dev\.-Kurs \(({_ZAHL})\)\s+EUR\s+({_ZAHL})\s*$", text)
+        if not devisen:
+            raise AbrechnungsFehler(f"Der Kurswert ist in {waehrung}, aber es wurde kein "
+                                    "Devisenkurs gefunden.")
+        hinweise.append(f"Kurswert {m.group(2)} {waehrung} zum Devisenkurs {devisen.group(1)} "
+                        "in Euro umgerechnet.")
+        kurswert = zahl(devisen.group(2))
+    else:
+        # Gegenprobe, falls eine Zeile anders aufgebaut ist als erwartet
+        k = _suche(rf"^Kurs\s+(?:EUR\s+({_ZAHL})|({_ZAHL})\s+EUR)\s*$", text)
+        if k and abs(stueck * zahl(k.group(1) or k.group(2)) - kurswert) > max(0.05, kurswert * 0.005):
+            hinweise.append("Stück × Kurs passt nicht zum Kurswert. Bitte Stückzahl und Beträge prüfen.")
+
+    steuern = _ing_steuern(text) if art == VERKAUF else 0.0
+    rest = round(endbetrag - kurswert if art == KAUF else kurswert - steuern - endbetrag, 2)
+    gebuehren = 0.0
+    if rest > 0.005:
+        gebuehren = rest
+        hinweise.append(f"Gebühren {_eur(rest)} = Differenz zwischen Kurswert und Endbetrag"
+                        + (" (nach Steuern)." if steuern else "."))
+    elif rest < -0.005 and art == KAUF:
+        # Rabatt höher als die Gebühren: Gebühren können nicht negativ sein
+        hinweise.append(f"Die Belastung ist {_eur(-rest)} kleiner als der Kurswert (Rabatt). "
+                        "Als Kurswert wurde die Belastung übernommen.")
+        kurswert = endbetrag
+    elif rest < -0.005:
+        hinweise.append(f"Kurswert minus Steuern ist {_eur(-rest)} kleiner als die Gutschrift. "
+                        "Bitte Beträge prüfen.")
+
+    abr_datum = _suche(r"^Datum:\s+(\d{2}\.\d{2}\.\d{4})", text)
+    notiz = "Import ING-Abrechnung" + (f" vom {abr_datum.group(1)}" if abr_datum else "")
+    return Abrechnung(bank="ING", art=art, datum=datum, betrag=round(kurswert, 2), isin=isin,
+                      wkn=wkn, name=name, stueck=stueck, gebuehren=gebuehren, steuern=steuern,
+                      netto=endbetrag, notiz=notiz, hinweise=hinweise)
 
 
 _ING_DIVIDENDE = re.compile(r"^(Dividendengutschrift|Ertragsgutschrift|Ausschüttung|Zinsgutschrift)\b",
@@ -230,10 +281,10 @@ _ING_DIVIDENDE = re.compile(r"^(Dividendengutschrift|Ertragsgutschrift|Ausschüt
 # (Bank, Buchungsart, Erkennung(text) -> bool, Lesefunktion(text) -> Abrechnung)
 LESER = [
     ("ING", DIVIDENDE, lambda t: _ist_ing(t) and bool(_ING_DIVIDENDE.search(t)), _ing_dividende),
-    ("ING", KAUF, lambda t: _ist_ing(t) and bool(re.search(r"^Wertpapierabrechnung Kauf", t, re.M)),
-     _noch_nicht("ING", KAUF)),
-    ("ING", VERKAUF, lambda t: _ist_ing(t) and bool(re.search(r"^Wertpapierabrechnung Verkauf", t, re.M)),
-     _noch_nicht("ING", VERKAUF)),
+    ("ING", KAUF, lambda t: _ist_ing(t) and bool(re.search(r"^Wertpapierabrechnung\s+Kauf\b", t, re.M)),
+     lambda t: _ing_handel(t, KAUF)),
+    ("ING", VERKAUF, lambda t: _ist_ing(t) and bool(re.search(r"^Wertpapierabrechnung\s+Verkauf\b", t, re.M)),
+     lambda t: _ing_handel(t, VERKAUF)),
 ]
 
 
@@ -251,7 +302,7 @@ def abrechnung_lesen(text, art=None):
             return lesen(text)
     if _ist_ing(text):
         raise NichtUnterstuetzt("Diese ING-Abrechnung wurde nicht erkannt. Unterstützt werden "
-                                "bisher Dividenden- und Ertragsgutschriften.")
+                                "bisher Käufe, Verkäufe, Dividenden- und Ertragsgutschriften.")
     if not text.strip():
         raise AbrechnungsFehler("Die PDF enthält keinen Text (eingescannt?). Sie kann nicht gelesen werden.")
     raise NichtUnterstuetzt("Abrechnungen dieser Bank werden noch nicht unterstützt. Bisher: ING.")

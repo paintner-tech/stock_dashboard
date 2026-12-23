@@ -12,7 +12,7 @@ from datetime import date
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import abrechnung_import as ai  # noqa: E402
-from depot_db import DIVIDENDE, KAUF  # noqa: E402
+from depot_db import DIVIDENDE, KAUF, VERKAUF  # noqa: E402
 
 FUSS = ("ING-DiBa AG · Theodor-Heuss-Allee 2 · 60486 Frankfurt am Main\n"
         "Internet: www.ing.de · BIC: INGDDEFFXXX\n")
@@ -95,6 +95,55 @@ Gesamtbetrag zu Ihren Gunsten EUR 13,29
 """ + FUSS
 
 
+# Kauf und Verkauf: Aufbau nach den Bezeichnungen der ING, Werte erfunden
+ING_KAUF = """ING-DiBa AG · 60628 Frankfurt am Main
+Datum: 12.03.2026
+Wertpapierabrechnung Kauf
+Ordernummer 12345678.001
+ISIN (WKN) DE0007164600 (716460)
+Wertpapierbezeichnung SAP SE
+Inhaber-Aktien o.N.
+Nominale Stück 12,00
+Kurs EUR 100,50
+Handelsplatz Direkthandel
+Ausführungstag / -zeit 11.03.2026 um 16:17:32 Uhr
+Kurswert EUR 1.206,00
+Provision EUR 7,92
+Handelsplatzgebühr EUR 1,99
+Endbetrag zu Ihren Lasten EUR 1.215,91
+Valuta 13.03.2026
+""" + FUSS
+
+ING_SPARPLAN = """ING-DiBa AG
+Datum: 03.02.2026
+Wertpapierabrechnung
+Kauf aus Sparplan
+ISIN (WKN) IE00B3RBWM25 (A1JX52)
+Wertpapierbezeichnung Vanguard FTSE All-World U.ETF
+Nominale 0,34567 Stück
+Kurs 144,65 EUR
+Ausführungstag 02.02.2026
+Kurswert EUR 50,00
+Endbetrag zu Ihren Lasten EUR 50,00
+""" + FUSS
+
+ING_VERKAUF = """ING-DiBa AG
+Datum: 10.06.2026
+Wertpapierabrechnung Verkauf
+ISIN (WKN) DE0007164600 (716460)
+Wertpapierbezeichnung SAP SE
+Nominale Stück 10,00
+Kurs EUR 150,00
+Ausführungstag / -zeit 09.06.2026 um 09:04:11 Uhr
+Kurswert EUR 1.500,00
+Provision EUR 8,65
+Kapitalertragsteuer 24,51 % EUR 100,00
+Kirchensteuer 8,00 % EUR 8,00
+Solidaritätszuschlag 5,50 % EUR 5,50
+Endbetrag zu Ihren Gunsten EUR 1.377,85
+""" + FUSS
+
+
 class TestZahl(unittest.TestCase):
     def test_deutsche_zahlen(self):
         self.assertEqual(ai.zahl("1.234,56"), 1234.56)
@@ -157,6 +206,50 @@ class TestIngDividende(unittest.TestCase):
                                   "quellensteuer", "notiz"})
 
 
+class TestIngHandel(unittest.TestCase):
+    def test_kauf(self):
+        a = ai.abrechnung_lesen(ING_KAUF, art=KAUF)
+        self.assertEqual((a.art, a.isin, a.wkn, a.name), (KAUF, "DE0007164600", "716460", "SAP SE"))
+        self.assertEqual(a.datum, date(2026, 3, 11))  # Ausführung, nicht Valuta
+        self.assertEqual((a.stueck, a.betrag, a.steuern), (12.0, 1206.0, 0.0))
+        self.assertAlmostEqual(a.gebuehren, 9.91)
+        self.assertAlmostEqual(a.betrag + a.gebuehren, a.netto)
+        self.assertFalse(any("prüfen" in h for h in a.hinweise))
+
+    def test_sparplan_mit_bruchstuecken(self):
+        a = ai.abrechnung_lesen(ING_SPARPLAN, art=KAUF)
+        self.assertEqual((a.stueck, a.betrag, a.gebuehren), (0.34567, 50.0, 0.0))
+        self.assertEqual(a.hinweise, [])
+
+    def test_verkauf_mit_steuern(self):
+        a = ai.abrechnung_lesen(ING_VERKAUF, art=VERKAUF)
+        self.assertEqual((a.datum, a.stueck, a.betrag), (date(2026, 6, 9), 10.0, 1500.0))
+        self.assertAlmostEqual(a.steuern, 113.50)
+        self.assertAlmostEqual(a.gebuehren, 8.65)
+        self.assertAlmostEqual(a.betrag - a.gebuehren - a.steuern, a.netto)
+
+    def test_kauf_in_fremdwaehrung(self):
+        text = ING_KAUF.replace("Kurs EUR 100,50", "Kurs USD 110,55").replace(
+            "Kurswert EUR 1.206,00", "Kurswert USD 1.326,60\nUmg. z. Dev.-Kurs (1,100000) EUR 1.206,00")
+        a = ai.abrechnung_lesen(text)
+        self.assertAlmostEqual(a.betrag, 1206.0)
+        self.assertAlmostEqual(a.gebuehren, 9.91)
+        self.assertTrue(any("1,100000" in h for h in a.hinweise))
+
+    def test_kauf_mit_rabatt(self):
+        text = ING_SPARPLAN.replace("Lasten EUR 50,00", "Lasten EUR 49,50")
+        a = ai.abrechnung_lesen(text)
+        self.assertEqual((a.betrag, a.gebuehren), (49.5, 0.0))
+        self.assertTrue(any("Rabatt" in h for h in a.hinweise))
+
+    def test_unstimmige_werte_geben_hinweis(self):
+        a = ai.abrechnung_lesen(ING_KAUF.replace("Stück 12,00", "Stück 2,00"))
+        self.assertTrue(any("Stückzahl" in h for h in a.hinweise))
+        a = ai.abrechnung_lesen(ING_VERKAUF.replace("1.377,85", "1.400,00"))
+        self.assertEqual(a.gebuehren, 0.0)
+        self.assertTrue(any("prüfen" in h for h in a.hinweise))
+
+
 class TestVorschlag(unittest.TestCase):
     PAPIERE = [{"id": 1, "name": "UNILEVER PLC LS-,031111"},
                {"id": 2, "name": "Vanguard FTSE All-World U.ETF"},
@@ -175,8 +268,13 @@ class TestErkennung(unittest.TestCase):
             ai.abrechnung_lesen(ING_USD, art=KAUF)
         self.assertIn("Dividende", str(ctx.exception))
 
-    def test_kauf_noch_nicht_unterstuetzt(self):
-        with self.assertRaises(ai.NichtUnterstuetzt):
+    def test_kauf_und_verkauf_nicht_verwechseln(self):
+        with self.assertRaises(ai.AbrechnungsFehler) as ctx:
+            ai.abrechnung_lesen(ING_VERKAUF, art=KAUF)
+        self.assertIn("Verkauf", str(ctx.exception))
+
+    def test_unvollstaendiger_kauf(self):
+        with self.assertRaises(ai.AbrechnungsFehler):
             ai.abrechnung_lesen("ING-DiBa AG\nWertpapierabrechnung Kauf\n" + FUSS)
 
     def test_andere_bank(self):
