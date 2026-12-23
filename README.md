@@ -76,9 +76,20 @@ Verkaufte Wertpapiere bleiben mit ihren Dividenden und Gewinnen erhalten. Unters
 
 **Kurse:** Die Tageskurse werden in `config/depot.db` zwischengespeichert. Beim Öffnen holt das Dashboard nur fehlende und neue Tage von Yahoo Finance, für alle Wertpapiere gleichzeitig. Wie lange gespeicherte Kurse gelten, steht unter **⚙️ Einstellungen** (Standard 60 Minuten); der Knopf **🔄 Kurse neu laden** im Bestand holt sie sofort. Verwendet werden Schlusskurse ohne Dividendenbereinigung (Dividenden sind eigene Buchungen), Splits sind eingerechnet. Rechnet Yahoo nach einem Split die Vergangenheit um, wird der ganze Verlauf neu geladen.
 
+### Menüleiste und Version
+
+Oben in jeder Ansicht steht eine Menüleiste. **Datei → Anwendung schließen** beendet das Programm nach einer Rückfrage; den Browser-Tab schließt man selbst. **Hilfe → Über das Dashboard** zeigt Version und Ersteller, dazu die E-Mail-Adresse, wenn sie unter **⚙️ Einstellungen** eingetragen ist (nur lokal gespeichert).
+
+Die Version kommt aus dem letzten Git-Tag, z. B. `1.0.0-1`. Kamen danach Änderungen dazu, steht das dabei: `1.0.0-1 (+3 Änderungen, abc1234)`. Ohne Git (z. B. nach einem ZIP-Download) ist die Version „unbekannt“. Neue Version auf dem Stand von `main` vergeben:
+
+```bash
+git tag 1.0.0-2
+git push origin 1.0.0-2
+```
+
 ### Einstellungen
 
-Die Ansicht **⚙️ Einstellungen** hat zwei Tabs. **⚙️ Allgemein** sammelt Einstellungen, die in der Tabelle `einstellungen` von `config/depot.db` gespeichert werden (nur Werte, die vom Standard abweichen). Zurzeit: wie lange Kurse im Depot gelten, bevor sie neu geholt werden, und ob fällige Sparpläne automatisch gebucht werden. Dort lässt sich auch der Kurs-Speicher neu laden oder leeren. Eine neue Einstellung braucht nur einen Eintrag in `EINSTELLUNGEN` in `einstellungen.py`; das Eingabefeld entsteht dann automatisch.
+Die Ansicht **⚙️ Einstellungen** hat zwei Tabs. **⚙️ Allgemein** sammelt Einstellungen, die in der Tabelle `einstellungen` von `config/depot.db` gespeichert werden (nur Werte, die vom Standard abweichen). Zurzeit: wie lange Kurse im Depot gelten, bevor sie neu geholt werden, ob fällige Sparpläne automatisch gebucht werden, und die E-Mail-Adresse für „Über das Dashboard“. Dort lässt sich auch der Kurs-Speicher neu laden oder leeren. Eine neue Einstellung braucht nur einen Eintrag in `EINSTELLUNGEN` in `einstellungen.py`; das Eingabefeld entsteht dann automatisch.
 
 Der Tab **🗄️ Datenbank** ist ein Datenbank-Explorer für `config/depot.db`, **nur lesend**: Übersicht mit Dateigröße, Schema-Version und Zeilen je Tabelle; jede Tabelle durchsuchen, sortieren und seitenweise ansehen, dazu ihr Aufbau (Spalten, Schlüssel, Indizes, CREATE-Anweisung); eigene SQL-Abfragen mit fertigen Beispielen (höchstens 10.000 Zeilen, Abbruch nach 10 Sekunden). Ändern lässt sich dort nichts: Die Datei wird schreibgeschützt geöffnet, und nur SELECT, WITH und lesende PRAGMAs sind erlaubt. Buchungen also weiter in „Mein Depot“ bearbeiten.
 
@@ -180,6 +191,7 @@ python3 -m unittest discover -s tests
 | `depot_analyse.py` | Interner Zinsfuß, Performance (TWR) und Drawdown fürs Depot |
 | `kurs_cache.py` | Gespeicherte Tageskurse fürs Depot, paralleler Abruf von Yahoo |
 | `sparplan_auto.py`, `sparplan_auto_ansicht.py` | Automatische Buchung fälliger Sparpläne und der Hinweis dazu |
+| `menue.py`, `version.py` | Menüleiste und Version aus dem Git-Tag |
 | `einstellungen.py`, `einstellungen_ansicht.py` | Einstellungen (Datenbank) und ihre Ansicht |
 | `db_explorer.py`, `db_explorer_ansicht.py` | Datenbank-Explorer (nur lesend) und seine Ansicht |
 | `pp_import.py` | Übernahme der Buchungen aus Portfolio Performance |

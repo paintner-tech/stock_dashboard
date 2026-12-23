@@ -35,6 +35,13 @@ EINSTELLUNGEN = {
                  "gebucht. Gibt es im selben Monat schon einen Kauf, wird nicht automatisch "
                  "gebucht. Aus: Jede Ausführung wird von Hand bestätigt.",
     },
+    "ersteller_email": {
+        "bereich": "Über das Dashboard",
+        "titel": "E-Mail des Erstellers",
+        "typ": str, "standard": "",
+        "hilfe": "Erscheint oben im Menü unter „Hilfe“ → „Über das Dashboard“. Die Adresse wird nur "
+                 "lokal gespeichert, nicht im Programmcode. Leer: Es wird keine angezeigt.",
+    },
 }
 
 
