@@ -93,3 +93,27 @@ class TestDipStage(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSplitShortSeries(unittest.TestCase):
+    def test_kurze_reihe_wird_abgetrennt(self):
+        lang = reihe(range(1, 61))
+        kurz = reihe([5.0], start="2026-03-27")
+        kept, short = pa.split_short_series({"A": lang, "B": kurz})
+        self.assertEqual(list(kept), ["A"])
+        self.assertEqual(short, ["B"])
+        # Ohne die kurze Reihe hat der gemeinsame Verlauf wieder alle Tage.
+        frame, _ = pa.build_price_frame(kept)
+        self.assertEqual(len(frame), 60)
+
+    def test_eine_kurze_reihe_wuerde_den_verlauf_auf_einen_tag_schrumpfen(self):
+        lang = reihe(range(1, 61))
+        kurz = reihe([5.0], start=lang.index[-1].strftime("%Y-%m-%d"))
+        frame, late = pa.build_price_frame({"A": lang, "B": kurz})
+        self.assertEqual(len(frame), 1)
+        self.assertEqual(late, ["B"])
+
+    def test_alle_kurz_nichts_abtrennen(self):
+        kept, short = pa.split_short_series({"A": reihe([1.0, 2.0]), "B": reihe([3.0])})
+        self.assertEqual(sorted(kept), ["A", "B"])
+        self.assertEqual(short, [])

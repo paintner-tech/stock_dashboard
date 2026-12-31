@@ -858,8 +858,18 @@ def show_portfolio_dashboard(load_stock_data, config=None):
                 "unter „Positionen bearbeiten“.")
         return
 
-    full_prices, late = pa.build_price_frame({r["ticker"]: series[r["ticker"]]
-                                              for r in rows if r["ticker"] in series})
+    chart_series, short = pa.split_short_series({r["ticker"]: series[r["ticker"]]
+                                                 for r in rows if r["ticker"] in series})
+    if short:
+        names = {r["ticker"]: r["name"] for r in rows}
+        st.warning(
+            "⚠️ Für " + ", ".join(f"**{names.get(t, t)}** ({t}, {series[t].dropna().shape[0]} Kurs(e))"
+                                  for t in short) +
+            " liefert Yahoo Finance zu wenige Kurse. Diese Positionen fehlen im Depot-Chart und in den "
+            "Verlaufskennzahlen, zählen aber im Depotwert, in den Scores und in der Diversifikation. "
+            "Oft hilft ein anderer Börsenplatz, z. B. `.DE` (Xetra) statt `.PA` oder `.L`. Den Ticker "
+            "änderst du oben unter „Positionen bearbeiten“.")
+    full_prices, late = pa.build_price_frame(chart_series)
     if full_prices.empty:
         st.warning("Für die Auswahl liegen keine Kursdaten vor.")
         return
