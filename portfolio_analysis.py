@@ -287,6 +287,31 @@ def convert_close_to_eur(close, currency, fx_close=None):
     return close / fx.reindex(close.index)
 
 
+# Weniger Kurse als das reichen nicht für einen Verlauf (rund ein Handelsmonat).
+MIN_HISTORY_POINTS = 20
+
+
+def split_short_series(price_series, min_points=MIN_HISTORY_POINTS):
+    """Trennt Kursreihen ab, die für einen gemeinsamen Verlauf zu kurz sind.
+
+    build_price_frame beginnt erst, wenn alle Positionen Kurse haben. Liefert
+    Yahoo für eine Position nur wenige Kurse (z. B. nach einem Tickerwechsel
+    oder an einem wenig gehandelten Börsenplatz), bliebe für das ganze Depot
+    nur ein paar Tage übrig. Solche Reihen kommen deshalb nicht in den Chart.
+    Sind alle Reihen kurz, wird nichts abgetrennt.
+    Rückgabe: (verwendbare Reihen, Liste der abgetrennten Ticker).
+    """
+    kept, short = {}, []
+    for ticker, series in price_series.items():
+        if series.dropna().shape[0] >= min_points:
+            kept[ticker] = series
+        else:
+            short.append(ticker)
+    if not kept:
+        return dict(price_series), []
+    return kept, short
+
+
 def build_price_frame(price_series):
     """Fasst Kursreihen (Ticker -> Series in EUR) zu einer Tabelle zusammen.
 
